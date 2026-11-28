@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.16.1';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -772,11 +772,62 @@ async function jpegHead(blob) {
   }
   return r;
 }
-// Read a picture's own details (for ＋ Library photos: when it was really taken, and whether it already has a location).
+// 1.16.1: the EXIF details of a HEIC/HEIF photo (iPhone "High Efficiency"), so a photo that has to be converted to JPEG
+// keeps everything the iPhone recorded. HEIC keeps them as an "Exif" item, found through the meta box's item list.
+async function heicExif(blob) {
+  const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, 512 * 1024)).arrayBuffer());
+  const dv = new DataView(head.buffer), type = o => String.fromCharCode(head[o], head[o + 1], head[o + 2], head[o + 3]);
+  if (head.length < 16 || type(4) !== 'ftyp') return null;
+  const boxes = (from, to, cb) => { for (let o = from; o + 8 <= to;) { let len = dv.getUint32(o), hl = 8; if (len === 1) { len = Number(dv.getBigUint64(o + 8)); hl = 16; } else if (len === 0) len = to - o; if (len < hl || o + len > head.length) break; cb(type(o + 4), o + hl, o + len); o += len; } };
+  let meta = null; boxes(0, head.length, (t, a, b) => { if (t === 'meta' && !meta) meta = [a + 4, b]; });   // meta is a full box: skip version + flags
+  if (!meta) return null;
+  let exifId = null, loc = null;
+  boxes(meta[0], meta[1], (t, a, b) => {
+    if (t === 'iinf') {
+      const v = head[a], start = a + 4 + (v === 0 ? 2 : 4);
+      boxes(start, b, (t2, c) => { if (t2 !== 'infe') return; const iv = head[c]; if (iv < 2) return; const id = iv === 3 ? dv.getUint32(c + 4) : dv.getUint16(c + 4), at = c + 4 + (iv === 3 ? 4 : 2) + 2; if (type(at) === 'Exif') exifId = id; });
+    }
+    if (t === 'iloc') loc = [a, b];
+  });
+  if (exifId == null || !loc) return null;
+  let o = loc[0]; const v = head[o]; o += 4;
+  const offS = head[o] >> 4, lenS = head[o] & 15, baseS = head[o + 1] >> 4, idxS = v >= 1 ? head[o + 1] & 15 : 0; o += 2;
+  const rd = n => { let x = 0; for (let k = 0; k < n; k++) x = x * 256 + head[o + k]; o += n; return x; };
+  const count = v < 2 ? rd(2) : rd(4);
+  for (let i = 0; i < count; i++) {
+    const id = v < 2 ? rd(2) : rd(4); if (v >= 1) rd(2); rd(2);
+    const base = rd(baseS), n = rd(2); let off = null, len = 0;
+    for (let e = 0; e < n; e++) { rd(idxS); const eo = rd(offS), el = rd(lenS); if (e === 0) { off = base + eo; len = el; } }
+    if (id !== exifId || off == null) continue;
+    const item = new Uint8Array(await blob.slice(off, off + (len || 65536)).arrayBuffer());
+    const skip = new DataView(item.buffer).getUint32(0);   // where the TIFF header starts, after "Exif\0\0"
+    return exifRead(item.slice(4 + skip));
+  }
+  return null;
+}
+// A picture's own EXIF details: JPEG, or HEIC. Null when it has none.
+async function srcExif(blob) {
+  try { const h = await jpegHead(blob); if (h) return h.exif; } catch (_) {}
+  try { return await heicExif(blob); } catch (_) { return null; }
+}
+// A rational GPS value (degrees, minutes, seconds) → decimal
+function exifRats(e, le) { if (!e || e.type !== 5) return null; const dv = new DataView(e.bytes.buffer, e.bytes.byteOffset), out = []; for (let i = 0; i < e.count; i++) { const d = dv.getUint32(i * 8 + 4, le); out.push(d ? dv.getUint32(i * 8, le) / d : 0); } return out; }
+function exifGeo(x) {
+  const g = x && x.gps; if (!g || !g.has(2) || !g.has(4)) return null;
+  const lat = exifRats(g.get(2), x.le), lon = exifRats(g.get(4), x.le); if (!lat || !lon) return null;
+  const dec = a => a[0] + (a[1] || 0) / 60 + (a[2] || 0) / 3600;
+  const geo = { lat: dec(lat) * (/S/i.test(exifStr(g.get(1))) ? -1 : 1), lon: dec(lon) * (/W/i.test(exifStr(g.get(3))) ? -1 : 1), alt: null, acc: null, t: null, own: true };
+  const al = exifRats(g.get(6), x.le); if (al) geo.alt = al[0] * (g.get(5) && g.get(5).bytes[0] === 1 ? -1 : 1);
+  const ac = exifRats(g.get(31), x.le); if (ac) geo.acc = ac[0];
+  return isFinite(geo.lat) && isFinite(geo.lon) && (geo.lat || geo.lon) ? geo : null;
+}
+// Read a picture's own details (for ＋ Library photos): when it was really taken, where (1.16.1: the photo's own
+// location, used for the Photo Log), and the device.
 async function photoFacts(f) {
   try {
-    const h = await jpegHead(f); const x = h && h.exif; if (!x) return {};
-    return { shotAt: exifWhen(exifStr(x.exif.get(36867)), exifStr(x.exif.get(36881))), hasGPS: x.gps.has(2) && x.gps.has(4) };
+    const x = await srcExif(f); if (!x) return {};
+    const geo = exifGeo(x);
+    return { shotAt: exifWhen(exifStr(x.exif.get(36867)), exifStr(x.exif.get(36881))), hasGPS: !!geo, geo, model: exifStr(x.ifd0.get(272)) || undefined };
   } catch (_) { return {}; }
 }
 /* Write the details into the JPEG `out`. `src` is the file the photo came from (the same blob when it wasn't re-saved);
@@ -784,16 +835,20 @@ async function photoFacts(f) {
 async function stampPhoto(out, src, info) {
   const ho = await jpegHead(out); if (!ho) return { blob: out };
   const hs = src && src !== out ? await jpegHead(src).catch(() => null) : ho;
-  const x = (hs && hs.exif) || { le: false, ifd0: new Map(), exif: new Map(), gps: new Map(), interop: new Map() };
+  let sx = hs && hs.exif;
+  if (!sx && src && src !== out && !hs) sx = await heicExif(src).catch(() => null);   // 1.16.1: a HEIC photo converted to JPEG keeps its details
+  const x = sx || { le: false, ifd0: new Map(), exif: new Map(), gps: new Map(), interop: new Map() };
   const V = exifVal(x.le), set = (m, tag, v) => m.set(tag, v), miss = (m, tag, v) => { if (!m.has(tag)) m.set(tag, v); };
   const t = info.takenAt;
   // device
   miss(x.ifd0, 271, V.ascii('Apple'));
   miss(x.ifd0, 272, V.ascii(S.settings.deviceModel || 'iPhone'));
-  set(x.ifd0, 305, V.ascii(`Site Defects ${APP_VERSION}${iosVersion() ? ' (iOS ' + iosVersion() + ')' : ''}`));
+  // 1.16.1: a library photo keeps every detail it already has; the app only fills in what's missing
+  const put = info.keep ? miss : set;
+  put(x.ifd0, 305, V.ascii(`Site Defects ${APP_VERSION}${iosVersion() ? ' (iOS ' + iosVersion() + ')' : ''}`));
   // what it shows and who took it
-  if (info.desc) set(x.ifd0, 270, V.ascii(info.desc));
-  if (info.artist) set(x.ifd0, 315, V.ascii(info.artist));
+  if (info.desc) put(x.ifd0, 270, V.ascii(info.desc));
+  if (info.artist) put(x.ifd0, 315, V.ascii(info.artist));
   // when
   miss(x.ifd0, 306, V.ascii(exifTime(t)));
   if (!x.exif.has(36867)) {   // the photo has no time of its own: the app's (with its time zone and milliseconds)
@@ -911,13 +966,14 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       // 1.13.0: where it was taken. ＋ Library photos only get today's location if they were taken in the last 10 minutes
       // (otherwise they may have been taken somewhere else); a photo that already has its own location keeps it.
       let geo = f._geo || null, facts = {};
-      if (opts.library) facts = f._facts || await photoFacts(f);
+      if (opts.library) facts = f._facts || (vid ? await videoFacts(f) : await photoFacts(f));
+      if (!geo && facts.geo) geo = facts.geo;   // 1.16.1: the photo's (or video's) own location comes first
       const fresh = !opts.library || (facts.shotAt && Math.abs(Date.now() - facts.shotAt) < 10 * 60000);
       // (a library photo from the last 10 minutes gets the current location: the inspector is still on site)
       if (!geo && fresh && !facts.hasGPS) { geo = await geoFor(opts.library ? Date.now() : takenAt, geoWait); if (!geo) geoWait = 0; }
       if (!vid) {
         try {
-          const st = await stampPhoto(full, reSaved ? f : full, { takenAt: facts.shotAt || takenAt, geo, upright: reSaved || !!f._thumb, lens: f._lens, zoom: f._zoom, desc: photoDesc(unit, component, initials), artist: initials });
+          const st = await stampPhoto(full, reSaved ? f : full, { takenAt: facts.shotAt || takenAt, geo, upright: reSaved || !!f._thumb, lens: f._lens, zoom: f._zoom, desc: photoDesc(unit, component, initials), artist: initials, keep: !!opts.library });
           full = st.blob; if (st.model) facts.model = st.model; if (st.shotAt) facts.shotAt = st.shotAt;
         } catch (e) { /* the photo is kept without the extra details rather than lost */ }
         // 1.13.1: store the photo as one plain block of bytes. A photo pieced together from parts of other files (the
@@ -936,7 +992,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       const taken = new Set(S.photos.map(origNameOf));
       if (taken.has(orig)) { const base = orig.replace(/\.\w+$/, ''); let k = 2; while (taken.has(`${base}_${k}.${ext}`)) k++; orig = `${base}_${k}.${ext}`; }
       const meta = { id: uid(), projectId: S.project.id, kind: vid ? 'video' : 'photo', ext, name, origName: orig, unit, component, takenAt, initials, seq, size: full.size, defectIds: linkDefectId ? [linkDefectId] : [], exp: { r: null, o: null } };
-      if (geo) meta.geo = { lat: geo.lat, lon: geo.lon, alt: geo.alt, acc: geo.acc, t: geo.t };
+      if (geo) { meta.geo = { lat: geo.lat, lon: geo.lon, alt: geo.alt, acc: geo.acc, t: geo.t }; if (geo.own) meta.geo.own = 1; }
       if (dk !== dateKey(takenAt)) meta.nameDay = dk;
       if (facts.shotAt && Math.abs(facts.shotAt - takenAt) > 60000) meta.shotAt = facts.shotAt;   // a library photo taken earlier
       meta.device = facts.model || S.settings.deviceModel || 'iPhone';
@@ -1315,7 +1371,10 @@ async function libraryPlan(list) {
   const days = new Map(); for (const f of dated) { const k = dateKey(when(f)); days.set(k, (days.get(k) || 0) + 1); }
   const dayTxt = k => new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6)).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
   const apply = (mode, day) => { for (const f of list) f._nameAt = mode === 'taken' ? (when(f) || undefined) : mode === 'day' ? day : undefined; return list; };
-  if (![...days.keys()].some(k => k !== today)) return apply('today');   // all taken today (or no dates at all): nothing to ask
+  // 1.16.1: iOS strips the location from photos handed to an app unless Location is turned on in the picker's Options
+  const noLoc = list.filter(f => !(f._facts && f._facts.geo)).length;
+  const locTip = noLoc ? `${noLoc === list.length ? (list.length === 1 ? 'It has' : 'They have') : `${noLoc} of them have`} no location. The iPhone removes it unless you turn it on: in the photo picker, tap <b>Options</b> at the top and turn on <b>Location</b>.` : '';
+  if (![...days.keys()].some(k => k !== today)) { if (noLoc) toast(`${noLoc} photo${noLoc > 1 ? 's have' : ' has'} no location: in the photo picker, tap Options and turn on Location`); return apply('today'); }   // all taken today (or no dates at all): nothing to ask
   const n = list.length, pl = n === 1 ? 'photo' : 'photos';
   let mode = ['taken', 'today', 'day'].includes(S.settings.libName) ? S.settings.libName : 'taken';
   const first = [...days.keys()].sort()[0];
@@ -1330,7 +1389,8 @@ async function libraryPlan(list) {
           <button role="radio" data-ln="day"><b>Another date</b><span class="sub">The same date for every one</span></button>
         </div>
         <div class="field" id="ln-day-f" hidden><label for="ln-day">Date</label><input type="date" id="ln-day" value="${isoOf(first)}" max="${isoOf(today)}"></div>
-        <p class="note">They’re added in the order they were taken, oldest first. Each date has its own numbering, so a photo named for an earlier day carries on from that day’s last number.</p>`,
+        <p class="note">They’re added in the order they were taken, oldest first. Each date has its own numbering, so a photo named for an earlier day carries on from that day’s last number. Each photo keeps its own details (location, time taken, device, camera settings).</p>
+        ${locTip ? `<p class="note warn">${locTip}</p>` : ''}`,
       foot: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="ln-go">Add ${n} ${pl}</button>`,
       mount(el, close) {
         const show = () => { el.querySelectorAll('[data-ln]').forEach(b => b.setAttribute('aria-checked', b.dataset.ln === mode)); $('#ln-day-f', el).hidden = mode !== 'day'; };
@@ -1366,7 +1426,17 @@ async function videoFacts(f) {
         const dv = new DataView(m.buffer, i + 4), v = dv.getUint8(0);
         const secs = v === 1 ? Number(dv.getBigUint64(4)) : dv.getUint32(4);
         const t = (secs - 2082844800) * 1000;
-        return t > Date.UTC(2000, 0, 1) && t < Date.now() + 864e5 ? { shotAt: t } : {};
+        const out = t > Date.UTC(2000, 0, 1) && t < Date.now() + 864e5 ? { shotAt: t } : {};
+        // 1.16.1: the iPhone's own details in the movie: where (ISO 6709, e.g. +37.8716-122.2727+052.000/),
+        // when (with its time zone) and the model
+        let txt = ''; for (let k = 0; k < m.length; k++) txt += String.fromCharCode(m[k]);
+        const g = /([+-]\d{1,2}\.\d{3,})([+-]\d{1,3}\.\d{3,})([+-]\d+(?:\.\d+)?)?(?:CRS[^/]*)?\//.exec(txt);
+        if (g) out.geo = { lat: +g[1], lon: +g[2], alt: g[3] != null ? +g[3] : null, acc: null, t: null, own: true };
+        const cd = /(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)([+-]\d\d):?(\d\d)/.exec(txt);
+        if (cd) { const ct = Date.parse(`${cd[1]}${cd[2]}:${cd[3]}`); if (!isNaN(ct)) out.shotAt = ct; }
+        const md = /data[\s\S]{8}(iPhone[ -~]{0,24}?)(?=[^ -~]|$)/.exec(txt);
+        if (md) out.model = md[1].trim();
+        return out;
       }
       return {};
     }
