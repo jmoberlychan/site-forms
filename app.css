@@ -688,3 +688,6 @@ html.sheet-open, html.sheet-open body { overflow: hidden; }
 .field input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .field input[type="date"]::-webkit-calendar-picker-indicator { margin: 0; }
 .field { grid-template-columns: minmax(0, 1fr); }
+/* 1.16.2: the schedule's "find a unit" box scrolls with the list (as a sticky box its edge covered the heading above it) */
+.sheet-body > .sch-q { position: static; box-shadow: none; margin: 6px 0 4px; }
+.sch-off-h { margin-top: 18px; }
