@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.15.0';
+const APP_VERSION = '1.16.0';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -166,6 +166,9 @@ function photoPath(p, proj = S.project) { return p.removed ? (p.expPath || compo
 // When a photo's folder changes (linked, unlinked, moved), its sorted copy has to be exported again.
 function syncExport(p) { if (!p.removed && p.exp && p.exp.r && p.expPath && p.expPath !== pathNow(p)) p.exp.r = null; }
 function genericOrigName(t, ext = 'jpg') { const d = new Date(t); return `${ext === 'jpg' ? 'IMG' : 'VID'}_${dateKey(t)}_${pad(d.getHours(), 2)}${pad(d.getMinutes(), 2)}${pad(d.getSeconds(), 2)}.${ext}`; }
+// 1.16.0: the day in a photo's name. Library photos can be named by the day they were taken (or a day typed in),
+// which can differ from the day they were added (takenAt).
+function nameDayOf(p) { return p.nameDay || dateKey(p.takenAt); }
 function origNameOf(p) { return p.origName || genericOrigName(p.takenAt, p.ext || 'jpg'); }
 const isVideo = p => p && p.kind === 'video';
 function isVideoFile(f) { return /^video\//.test(f.type || '') || /\.(mov|mp4|m4v|3gp|webm)$/i.test(f.name || ''); }
@@ -561,7 +564,8 @@ function confirmImport(parsed) {
       ${byB ? `<p class="note"><b>At units:</b> ${esc(unitComps.join(', '))}<br><b>At buildings:</b> ${esc(parsed.bldgComps.join(', '))}</p>` : `<p class="note">${esc(parsed.components.join(', '))}</p>`}
       ${parsed.ignoredBuildings ? `<p class="note">The file has a list of ${parsed.ignoredBuildings} buildings, but roofs are set to “By unit”, so the buildings aren’t used. To record roofs by building, set <b>Roofs</b> to <b>By building</b> on the Project sheet.</p>` : ''}
       ${modeNote}
-      ${existing ? '<p class="note">A project with this number is already on this phone. Its lists will be updated from this file. Units, components and defects you added on site are kept, and so is anything that already has results or photos.</p>' : ''}`,
+      ${existing ? '<p class="note">A project with this number is already on this phone. Its lists will be updated from this file. Units, components and defects you added on site are kept, and so is anything that already has results or photos.</p>' : ''}
+      ${existing && existing.schedEdited ? `<label class="check"><input type="checkbox" id="keep-sched" checked> Keep the schedule as changed on this phone (${esc(fmtTime(existing.schedEdited))})<span class="hint">Untick to use this file’s schedule instead.</span></label>` : ''}`,
     foot: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="do-import">${existing ? 'Update lists' : 'Create project'}</button>`,
     mount(el, close) {
       const go = $('#do-import', el);
@@ -577,11 +581,24 @@ function confirmImport(parsed) {
         const target = (await getAll('projects')).find(p => projNumKey(p.number) === projNumKey(number));
         const p = target || { id: uid(), createdAt: Date.now(), state: {} };
         const m = await mergeLists(target, { ...parsed, units: [...parsed.units, ...parsed.buildings] });
+        // 1.16.0: keep the schedule changed on site, if asked. Units new in the file that the file schedules go after it.
+        const ks = $('#keep-sched', el), keepSched = !!(target && target.schedEdited && ks && ks.checked);
+        if (keepSched) {
+          for (const B of [false, true]) {
+            const olds = new Map(target.units.filter(u => isBldg(u) === B).map(u => [u.label, u]));
+            const mine = m.units.filter(u => isBldg(u) === B);
+            let hi = Math.max(0, ...mine.map(u => olds.get(u.label)).filter(o => o && o.sched != null).map(o => o.sched));
+            const fresh = mine.filter(u => !olds.has(u.label) && u.sched != null).sort((a, b) => a.sched - b.sched);
+            for (const u of mine) { const o = olds.get(u.label); if (o) { u.sched = o.sched; u.schedLabel = o.schedLabel; } }
+            for (const u of fresh) { u.sched = ++hi; if (/^\d+$/.test(u.schedLabel || '')) u.schedLabel = String(hi); }
+          }
+        }
         // building components: from the file, plus components added on site at a building
         const oldB = (target && target.bldgComps) || [];
         const keepB = m.units.some(isBldg);
         const bldgComps = byB ? [...new Set([...parsed.bldgComps, ...oldB.filter(c => m.addedComps.includes(c))])].filter(c => m.components.includes(c))
           : keepB ? oldB.filter(c => m.components.includes(c)) : [];
+        if (!keepSched) delete p.schedEdited;
         Object.assign(p, { number, name: $('#pname', el).value.trim(), units: m.units, components: m.components, defects: m.defects, addedComps: m.addedComps, orphanComps: m.orphanComps, roofBy: parsed.roofBy, bldgComps,
           multiComps: [...new Set([...(parsed.multiComps || []), ...((target && target.multiComps) || []).filter(c => m.addedComps.includes(c))])].filter(c => m.components.includes(c)),
           inst: (target && target.inst) || p.inst || {} });
@@ -856,7 +873,7 @@ async function nextSeq(initials, dk) {
     const old = await get('meta', 'seq|' + S.project.id + '|' + initials + '|' + dk);
     let hi = old ? old.n : 0;
     for (const p of S.projects.filter(x => projNumKey(x.number) === projNumKey(S.project.number)))
-      for (const ph of await byProject('photos', p.id)) if (ph.initials === initials && dateKey(ph.takenAt) === dk && ph.seq > hi) hi = ph.seq;
+      for (const ph of await byProject('photos', p.id)) if (ph.initials === initials && nameDayOf(ph) === dk && ph.seq > hi) hi = ph.seq;
     base = hi;
   }
   const d = await db(); const t = d.transaction('meta', 'readwrite'); const st = t.objectStore('meta');
@@ -894,7 +911,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       // 1.13.0: where it was taken. ＋ Library photos only get today's location if they were taken in the last 10 minutes
       // (otherwise they may have been taken somewhere else); a photo that already has its own location keeps it.
       let geo = f._geo || null, facts = {};
-      if (opts.library) facts = await photoFacts(f);
+      if (opts.library) facts = f._facts || await photoFacts(f);
       const fresh = !opts.library || (facts.shotAt && Math.abs(Date.now() - facts.shotAt) < 10 * 60000);
       // (a library photo from the last 10 minutes gets the current location: the inspector is still on site)
       if (!geo && fresh && !facts.hasGPS) { geo = await geoFor(opts.library ? Date.now() : takenAt, geoWait); if (!geo) geoWait = 0; }
@@ -907,9 +924,10 @@ async function addPhotos(files, linkDefectId, opts = {}) {
         // camera's file plus the new details) is stored by iPhone Safari as references to those files, which can change.
         full = new Blob([await full.arrayBuffer()], { type: 'image/jpeg' });
       }
-      const dk = dateKey(takenAt);
+      const nameT = f._nameAt || takenAt;   // 1.16.0: a library photo can be named by the day it was taken, or a day typed in
+      const dk = dateKey(nameT);
       const seq = await nextSeq(initials, dk);
-      const name = `${safeName(S.project.number)} ${isoDay(takenAt)} ${safeName(initials)} ${pad(seq, 4)}.${ext}`;   // 267180.00 2026-10-29 JJM 0001.jpg
+      const name = `${safeName(S.project.number)} ${isoDay(nameT)} ${safeName(initials)} ${pad(seq, 4)}.${ext}`;   // 267180.00 2026-10-29 JJM 0001.jpg
       // Original name: the camera/library file name when there is a real one, otherwise a camera-style IMG_ name.
       let orig = String(f.name || '').trim();
       if (!orig || /^(image|photo|img|capture|video|trim\.[\w-]+)(\s*\(\d+\))?\.\w+$/i.test(orig)) orig = genericOrigName(takenAt, ext);
@@ -919,6 +937,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       if (taken.has(orig)) { const base = orig.replace(/\.\w+$/, ''); let k = 2; while (taken.has(`${base}_${k}.${ext}`)) k++; orig = `${base}_${k}.${ext}`; }
       const meta = { id: uid(), projectId: S.project.id, kind: vid ? 'video' : 'photo', ext, name, origName: orig, unit, component, takenAt, initials, seq, size: full.size, defectIds: linkDefectId ? [linkDefectId] : [], exp: { r: null, o: null } };
       if (geo) meta.geo = { lat: geo.lat, lon: geo.lon, alt: geo.alt, acc: geo.acc, t: geo.t };
+      if (dk !== dateKey(takenAt)) meta.nameDay = dk;
       if (facts.shotAt && Math.abs(facts.shotAt - takenAt) > 60000) meta.shotAt = facts.shotAt;   // a library photo taken earlier
       meta.device = facts.model || S.settings.deviceModel || 'iPhone';
       // checksum for the ZIP: 1.13.1 works it out from the stored copy, in the background (crcIdle) or at export.
@@ -1020,6 +1039,59 @@ async function deletePhoto(photo) {
   S.photos = S.photos.filter(p => p.id !== photo.id); S.selecting.delete(photo.id);
   if (thumbURL.has(photo.id)) { URL.revokeObjectURL(thumbURL.get(photo.id)); thumbURL.delete(photo.id); }
 }
+/* ---------- Turning a photo (1.16.0) ----------
+   The picture itself isn't re-drawn: only its EXIF orientation is changed, which is lossless, instant and keeps the full
+   resolution (a re-drawn photo would lose quality and, on the iPhone, be cut down to 16 MP). Photos apps, Windows,
+   Word and Excel all show the photo turned. The thumbnail is turned to match.
+   A turned photo is exported again. Its file gets 2 bytes bigger each time it's turned, and its EXIF "changed" time is
+   set, so the receipt can never confirm an older copy, and the PC Combine page replaces the older copy on the PC
+   (keeping whichever was changed last) instead of keeping both. Videos can't be turned, and nor can a photo that has
+   already been removed from the phone (only its thumbnail is left; turn the copy on the PC). */
+const ORIENT = { 1: [0, 0], 2: [1, 0], 3: [0, 180], 4: [1, 180], 5: [1, 270], 6: [0, 90], 7: [1, 90], 8: [0, 270] };   // [mirrored, degrees clockwise]
+const orientTurn = (o, deg) => { const [m, r] = ORIENT[o] || [0, 0], nr = ((r + deg) % 360 + 360) % 360; return +Object.keys(ORIENT).find(k => ORIENT[k][0] === m && ORIENT[k][1] === nr); };
+const canTurn = p => !!p && !isVideo(p) && !p.removed;
+function turnCanvas(img, deg) {
+  const w = img.naturalWidth, h = img.naturalHeight, side = deg % 180 !== 0;
+  const c = document.createElement('canvas'); c.width = side ? h : w; c.height = side ? w : h;
+  const g = c.getContext('2d'); g.translate(c.width / 2, c.height / 2); g.rotate(deg * Math.PI / 180); g.drawImage(img, -w / 2, -h / 2);
+  return new Promise((res, rej) => c.toBlob(b => { c.width = c.height = 0; b && b.size ? res(b) : rej(new Error('Out of memory')); }, 'image/jpeg', 0.8));
+}
+let turnQ = Promise.resolve();
+function turnPhoto(p, deg) { const job = turnQ.then(() => turnPhotoNow(p, deg)); turnQ = job.catch(() => {}); return job; }   // taps are done one after another
+async function turnPhotoNow(p, deg) {
+  if (!canTurn(p) || !photoById(p.id)) return false;
+  const full = await get('blobs', p.id); if (!full) return false;
+  const h = await jpegHead(full); if (!h) throw new Error('Not a JPEG photo');
+  const x = h.exif || { le: false, ifd0: new Map(), exif: new Map(), gps: new Map(), interop: new Map() };
+  const V = exifVal(x.le), oe = x.ifd0.get(274);
+  const cur = oe ? new DataView(oe.bytes.buffer, oe.bytes.byteOffset).getUint16(0, x.le) : 1;
+  const edits = (p.turns || 0) + 1, rot = (((p.rot || 0) + deg) % 360 + 360) % 360;
+  x.ifd0.set(274, V.short([orientTurn(cur, deg)]));
+  x.ifd0.set(306, V.ascii(exifTime(Date.now())));   // "changed": the PC keeps the copy changed last
+  // a marker that grows 2 bytes with every turn, so each turned version has a different file size
+  const note = 'ASCII\0\0\0' + `Site Defects: turned ${pad(rot, 3)} deg` + ' '.repeat(2 * edits);
+  x.exif.set(37510, V.undef([...note].map(c => c.charCodeAt(0))));
+  let tiff = exifWrite(x);
+  if (tiff.length > 65000) { x.exif.delete(37500); tiff = exifWrite(x); }
+  if (tiff.length > 65000) throw new Error('Photo details too large');
+  const app1 = new Uint8Array(10 + tiff.length);
+  app1.set([0xFF, 0xE1, ((tiff.length + 8) >> 8) & 255, (tiff.length + 8) & 255, 0x45, 0x78, 0x69, 0x66, 0, 0]); app1.set(tiff, 10);
+  const [c0, c1] = h.cut;
+  const out = new Blob([await new Blob([full.slice(0, 2), app1, full.slice(2, c0), full.slice(c1)]).arrayBuffer()], { type: 'image/jpeg' });
+  let thumb = null;
+  const tb = await get('thumbs', p.id);
+  if (tb) { const img = await loadImg(tb); thumb = await turnCanvas(img, deg); img.removeAttribute('src'); }
+  p.rot = rot; p.turns = edits; p.turnedAt = Date.now(); p.size = out.size;
+  p.crc = null; p.crcSize = null; p.crcV = 0; delete p.rcv;
+  p.exp = { r: null, o: null };   // export it again (both copies)
+  const d = await db(); const t = d.transaction(['photos', 'blobs', 'thumbs'], 'readwrite');
+  t.objectStore('photos').put(p); t.objectStore('blobs').put(out, p.id); if (thumb) t.objectStore('thumbs').put(thumb, p.id);
+  await txDone(t);
+  const u = thumbURL.get(p.id); if (u) { URL.revokeObjectURL(u); thumbURL.delete(p.id); }
+  thumbDim.delete(p.id);
+  document.querySelectorAll(`img[data-thumb="${CSS.escape(p.id)}"]`).forEach(async im => { im.removeAttribute('width'); im.removeAttribute('height'); const s = await thumbSrc(p.id); if (s) { im.src = s; im.addEventListener('load', () => { thumbDim.set(p.id, [im.naturalWidth, im.naturalHeight]); im.width = im.naturalWidth; im.height = im.naturalHeight; }, { once: true }); } });
+  return true;
+}
 /* ---------- Deleting a photo that was only just taken (1.11.0) ----------
    Photos are numbered the moment they're taken, and numbers must never have gaps or be reused. So a photo can be deleted
    only while it is still part of the batch being taken (in the camera, or on the "photos saved — link them?" page
@@ -1029,14 +1101,14 @@ async function deletePhoto(photo) {
 function freshTail(p, session) {
   const exported = x => x.removed || (x.exp && (x.exp.r || x.exp.o));
   if (!p || !session || !session.includes(p) || !photoById(p.id) || exported(p)) return null;
-  const dk = dateKey(p.takenAt);
-  const tail = S.photos.filter(x => x !== p && x.initials === p.initials && dateKey(x.takenAt) === dk && x.seq > p.seq).sort((a, b) => a.seq - b.seq);
+  const dk = nameDayOf(p);
+  const tail = S.photos.filter(x => x !== p && x.initials === p.initials && nameDayOf(x) === dk && x.seq > p.seq).sort((a, b) => a.seq - b.seq);
   for (let i = 0; i < tail.length; i++) { const x = tail[i]; if (x.seq !== p.seq + 1 + i || !session.includes(x) || exported(x)) return null; }
   return tail;
 }
 async function deleteFresh(p, session) {
   const tail = freshTail(p, session); if (!tail) return false;
-  const k = 'seqn|' + projNumKey(S.project.number) + '|' + p.initials + '|' + dateKey(p.takenAt);
+  const k = 'seqn|' + projNumKey(S.project.number) + '|' + p.initials + '|' + nameDayOf(p);
   const cur = await get('meta', k);
   if (!cur || cur.n !== p.seq + tail.length) return false;   // something else has taken a later number: leave everything alone
   await deletePhoto(p);
@@ -1211,7 +1283,9 @@ async function onFilesChosen(e) {
   const files = e.target.files; if (!files || !files.length) return;
   // the picker can report late (after the cancel fallback cleared it): fall back to the last request
   const pc = pendingCapture || lastCapture || { defectId: null }; pendingCapture = null;
-  const added = await addPhotos(files, pc.defectId, { library: !!pc.library });
+  let list = [...files];
+  if (pc.library) { list = await libraryPlan(list); if (!list) return; }   // 1.16.0: in the order taken, named by the day chosen
+  const added = await addPhotos(list, pc.defectId, { library: !!pc.library });
   if (!added.length) return;
   render();
   if (pc.library) { toast(added.length + ' photo' + (added.length > 1 ? 's' : '') + ' added to unlinked'); openTray(); return; }
@@ -1219,6 +1293,86 @@ async function onFilesChosen(e) {
   batch.photos.push(...added);
   if (batch.photos.length >= batchSize()) finishBatch();
   else batchSheet();
+}
+/* 1.16.0: photos and videos added from the library
+   - are added (and numbered) in the order they were taken, oldest first, whatever order the picker hands them over in
+     (it often gives the newest first). Ones with no record of when they were taken go last, in the picker's order.
+   - can be named by the day each was taken, by today, or by a day typed in. Asked only when it makes a difference
+     (some were taken before today). The choice is remembered. Each day has its own numbering, as always, so a photo
+     named for an earlier day carries on from that day's last number. */
+async function libraryPlan(list) {
+  const many = list.length > 30;
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    if (many && i % 20 === 0) busy(`Reading when the photos were taken… ${i + 1} of ${list.length}`);
+    try { f._facts = isVideoFile(f) ? await videoFacts(f) : await photoFacts(f); } catch (_) { f._facts = {}; }
+  }
+  busy(null);
+  const when = f => (f._facts && f._facts.shotAt) || null;
+  const at = new Map(list.map((f, i) => [f, i]));
+  list.sort((a, b) => { const x = when(a), y = when(b); if (x && y) return x - y || at.get(a) - at.get(b); if (x) return -1; if (y) return 1; return at.get(a) - at.get(b); });
+  const today = dateKey(Date.now()), dated = list.filter(when), undated = list.length - dated.length;
+  const days = new Map(); for (const f of dated) { const k = dateKey(when(f)); days.set(k, (days.get(k) || 0) + 1); }
+  const dayTxt = k => new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6)).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const apply = (mode, day) => { for (const f of list) f._nameAt = mode === 'taken' ? (when(f) || undefined) : mode === 'day' ? day : undefined; return list; };
+  if (![...days.keys()].some(k => k !== today)) return apply('today');   // all taken today (or no dates at all): nothing to ask
+  const n = list.length, pl = n === 1 ? 'photo' : 'photos';
+  let mode = ['taken', 'today', 'day'].includes(S.settings.libName) ? S.settings.libName : 'taken';
+  const first = [...days.keys()].sort()[0];
+  const isoOf = k => `${k.slice(0, 4)}-${k.slice(4, 6)}-${k.slice(6)}`;
+  return new Promise(res => {
+    let done = false;
+    openSheet({
+      title: `Name ${n === 1 ? 'this photo' : `these ${n} ${pl}`} with which date?`,
+      body: `<div class="radio-list" role="radiogroup">
+          <button role="radio" data-ln="taken"><b>The day each was taken</b><span class="sub">${[...days].sort().map(([k, c]) => `${esc(dayTxt(k))} (${c})`).join(', ')}${undated ? ` · ${undated} with no date recorded: named with today’s date` : ''}</span></button>
+          <button role="radio" data-ln="today"><b>Today</b><span class="sub">${esc(dayTxt(today))}</span></button>
+          <button role="radio" data-ln="day"><b>Another date</b><span class="sub">The same date for every one</span></button>
+        </div>
+        <div class="field" id="ln-day-f" hidden><label for="ln-day">Date</label><input type="date" id="ln-day" value="${isoOf(first)}" max="${isoOf(today)}"></div>
+        <p class="note">They’re added in the order they were taken, oldest first. Each date has its own numbering, so a photo named for an earlier day carries on from that day’s last number.</p>`,
+      foot: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="ln-go">Add ${n} ${pl}</button>`,
+      mount(el, close) {
+        const show = () => { el.querySelectorAll('[data-ln]').forEach(b => b.setAttribute('aria-checked', b.dataset.ln === mode)); $('#ln-day-f', el).hidden = mode !== 'day'; };
+        el.querySelectorAll('[data-ln]').forEach(b => b.onclick = () => { mode = b.dataset.ln; show(); if (mode === 'day') $('#ln-day', el).focus(); });
+        show();
+        $('#ln-go', el).onclick = () => {
+          let day;
+          if (mode === 'day') {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec($('#ln-day', el).value || '');
+            if (!m) { toast('Choose the date'); return; }
+            day = new Date(+m[1], +m[2] - 1, +m[3], 12).getTime();
+          }
+          S.settings.libName = mode; saveSettings();
+          done = true; close(); res(apply(mode, day));
+        };
+      },
+      onClose() { if (!done) res(null); }
+    });
+  });
+}
+// When a video was recorded: the creation time in its movie header (mvhd), seconds since 1904 (UTC).
+async function videoFacts(f) {
+  const rd = async (o, n) => new DataView(await f.slice(o, o + n).arrayBuffer());
+  let pos = 0;
+  for (let k = 0; k < 64 && pos + 8 <= f.size; k++) {
+    const h = await rd(pos, 16); let len = h.getUint32(0); const type = String.fromCharCode(h.getUint8(4), h.getUint8(5), h.getUint8(6), h.getUint8(7));
+    let hl = 8; if (len === 1 && h.byteLength >= 16) { len = Number(h.getBigUint64(8)); hl = 16; } else if (len === 0) len = f.size - pos;
+    if (len < hl) break;
+    if (type === 'moov') {
+      const m = new Uint8Array(await f.slice(pos + hl, pos + Math.min(len, 4 * 1048576)).arrayBuffer());
+      for (let i = 0; i + 20 < m.length; i++) {
+        if (m[i] !== 0x6D || m[i + 1] !== 0x76 || m[i + 2] !== 0x68 || m[i + 3] !== 0x64) continue;   // "mvhd"
+        const dv = new DataView(m.buffer, i + 4), v = dv.getUint8(0);
+        const secs = v === 1 ? Number(dv.getBigUint64(4)) : dv.getUint32(4);
+        const t = (secs - 2082844800) * 1000;
+        return t > Date.UTC(2000, 0, 1) && t < Date.now() + 864e5 ? { shotAt: t } : {};
+      }
+      return {};
+    }
+    pos += len;
+  }
+  return {};
 }
 function requireContext() {
   if (!S.project) { toast('Import a project first'); return false; }
@@ -2349,9 +2503,10 @@ function pickUnit(kind) {
   openSheet({
     title: B ? 'Which building?' : 'Which unit are you at?',
     body: `<input class="search" type="search" placeholder="Search ${ordered.length} ${word}s" aria-label="Search ${word}s">${body}`,
-    foot: `<button class="btn ghost" id="add-unit">+ Add ${word}</button>`,
+    foot: `<button class="btn ghost" id="sch-edit">Edit schedule</button><button class="btn ghost" id="add-unit">+ Add ${word}</button>`,
     mount(el, close) {
       const s = $('.search', el);
+      $('#sch-edit', el).onclick = () => { close(); scheduleSheet(kind); };
       s.oninput = () => {
         const q = s.value.trim().toLowerCase();
         el.querySelectorAll('li').forEach(li => li.hidden = q && !li.dataset.q.includes(q));
@@ -2422,6 +2577,91 @@ function addUnitSheet(prefill, kind) {
     }
   });
 }
+/* 1.16.0: changing the schedule on site. Units (or buildings) can be added to the schedule, taken off it (they stay in
+   the list, under "Other units", with all their results and photos), moved up or down, and given a day and time.
+   Every change is saved straight away. The schedule is this phone's own: other inspectors' phones don't change.
+   Re-importing the setup file asks whether to keep these changes or go back to the file's schedule. */
+function scheduleSheet(kind) {
+  const p = S.project;
+  if (kind !== 'building' || !hasBldgs()) kind = 'unit';
+  const B = kind === 'building', w = B ? 'building' : 'unit', W = B ? 'Building' : 'Unit';
+  const mine = () => p.units.filter(u => isBldg(u) === B);
+  const onSched = () => unitsInOrder(kind).filter(u => u.sched != null);
+  const textOf = u => (u.schedLabel && u.schedLabel !== 'added' && !/^\d+$/.test(u.schedLabel)) ? u.schedLabel : '';
+  let q = '';
+  // Positions are what count from here on: 1, 2, 3… in the order shown. A typed day and time is shown with the unit.
+  const commit = async rows => {
+    const at = new Map(rows.map((u, i) => [u, i]));
+    for (const u of mine()) {
+      if (!at.has(u)) { if (u.sched != null) { u.sched = null; u.schedLabel = ''; } continue; }
+      const i = at.get(u), t = textOf(u);
+      u.sched = i + 1; u.schedLabel = t || String(i + 1);
+    }
+    p.schedEdited = Date.now();
+    await saveProject();
+  };
+  const draw = el => {
+    const rows = onSched(), off = unitsInOrder(kind).filter(u => u.sched == null);
+    const qq = q.trim().toLowerCase(), offShown = off.filter(u => !qq || (u.label + ' ' + (u.desc || '')).toLowerCase().includes(qq));
+    const dated = rows.filter(u => schedDateTime(textOf(u)) != null).length;
+    $('.sch-on', el).innerHTML = `<h3 class="list-h">On the schedule · ${rows.length}</h3>
+      ${rows.length ? rows.map((u, i) => `<div class="sch-row" data-sl="${esc(u.label)}">
+        <div class="sch-top"><span class="sched">${i + 1}</span><span class="sch-l">${esc(u.label)}${u.desc ? `<span class="sub">${esc(u.desc)}</span>` : ''}</span>
+          <span class="acts"><button class="mini" data-sup ${i ? '' : 'disabled'} aria-label="Move up">↑</button><button class="mini" data-sdown ${i < rows.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button><button class="mini" data-soff>Remove</button></span></div>
+        <input class="sch-t" data-st value="${esc(textOf(u))}" placeholder="Day & time, e.g. Tue 11/17 9:00 AM" autocomplete="off" enterkeyhint="done"></div>`).join('')
+        : `<p class="note">No ${w}s are on the schedule. Add them from the list below.</p>`}
+      ${dated > 1 ? '<button class="btn ghost" id="sch-sort" style="width:100%;margin-top:8px">Sort by day and time</button>' : ''}`;
+    $('.sch-off', el).innerHTML = `${offShown.map(u => `<li><button data-son="${esc(u.label)}"><span>${esc(u.label)}${u.desc ? `<span class="sub">${esc(u.desc)}</span>` : ''}</span><span class="meta">+ Add</span></button></li>`).join('')}`;
+    $('.sch-off-h', el).textContent = `Not on the schedule · ${off.length}`;
+  };
+  openSheet({
+    title: `${W} schedule`,
+    body: `<p class="note">Changes are saved as you make them, on this phone only. ${W}s taken off the schedule stay in the ${w} list with everything recorded for them.</p>
+      <div class="sch-on"></div>
+      <h3 class="list-h sch-off-h"></h3>
+      <input class="search sch-q" type="search" placeholder="Find a ${w} to add" aria-label="Find a ${w}" autocomplete="off">
+      <ul class="list sch-off"></ul>`,
+    foot: `<button class="btn ghost" id="sch-new">+ New ${w}</button><button class="btn" data-close>Done</button>`,
+    mount(el, close) {
+      draw(el);
+      const qi = $('.sch-q', el); qi.oninput = () => { q = qi.value; draw(el); };
+      $('#sch-new', el).onclick = () => { close(); addUnitSheet(qi.value.trim(), kind); };
+      el.addEventListener('change', async e => {
+        const t = e.target.closest('[data-st]'); if (!t) return;
+        const u = p.units.find(x => x.label === t.closest('[data-sl]').dataset.sl); if (!u) return;
+        const v = t.value.trim();
+        u.schedLabel = v;   // commit() puts the position back in when the text is empty
+        await commit(onSched()); draw(el); render();
+        if (v && schedDateTime(v) == null && /\d/.test(v)) toast('Saved. Tip: write the day as month/day, e.g. Tue 11/17 9:00 AM, so “Sort by day and time” can use it');
+      });
+      el.querySelector('.sheet-body').addEventListener('click', async e => {
+        const rowEl = e.target.closest('[data-sl]'), u = rowEl && p.units.find(x => x.label === rowEl.dataset.sl);
+        let rows = onSched();
+        if (e.target.closest('#sch-sort')) {
+          const dt = x => schedDateTime(textOf(x)), at = new Map(rows.map((x, i) => [x, i]));
+          rows.sort((a, b) => { const x = dt(a), y = dt(b); if (x != null && y != null) return x - y || at.get(a) - at.get(b); if (x != null) return -1; if (y != null) return 1; return at.get(a) - at.get(b); });
+          await commit(rows); draw(el); render(); toast('Sorted by day and time'); return;
+        }
+        if (u && e.target.closest('[data-sup],[data-sdown]')) {
+          const i = rows.indexOf(u), j = i + (e.target.closest('[data-sup]') ? -1 : 1);
+          if (j < 0 || j >= rows.length) return;
+          [rows[i], rows[j]] = [rows[j], rows[i]];
+          await commit(rows); draw(el); render(); return;
+        }
+        if (u && e.target.closest('[data-soff]')) {
+          await commit(rows.filter(x => x !== u)); draw(el); render(); toast(`${W} ${u.label} taken off the schedule`); return;
+        }
+        const on = e.target.closest('[data-son]');
+        if (on) {
+          const nu = p.units.find(x => x.label === on.dataset.son); if (!nu) return;
+          nu.schedLabel = ''; rows.push(nu);
+          await commit(rows); draw(el); render(); toast(`${W} ${nu.label} added to the end of the schedule`);
+          const last = el.querySelector(`.sch-on [data-sl="${CSS.escape(nu.label)}"]`); if (last) last.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    }
+  });
+}
 function addComponentSheet() {
   const p = S.project;
   openSheet({
@@ -2470,7 +2710,7 @@ function addDefectSheet() {
         let at = -1; p.defects.forEach((d, i) => { if (d.component === comp) at = i; });
         p.defects.splice(at < 0 ? p.defects.length : at + 1, 0, { component: comp, label, code, id, added: true, ...extra });
         await saveProject(); close(); render(); toast('Condition added');
-        const sec = document.querySelector(`.defect[data-d="${id}"]`); sec && sec.scrollIntoView({ block: 'center' });
+        const sec = document.querySelector(`.defect[data-d="${id}"]`); if (sec) { sec.hidden = false; sec.scrollIntoView({ block: 'center' }); }
       };
     }
   });
@@ -2491,9 +2731,10 @@ function editListsSheet() {
   };
   openSheet({
     title: 'Edit lists', body: '',
-    foot: `<button class="btn ghost" id="el-u">+ Unit</button>${hasBldgs() ? '<button class="btn ghost" id="el-b">+ Building</button>' : ''}<button class="btn ghost" id="el-c">+ Component</button>`,
+    foot: `<button class="btn ghost" id="el-s">Schedule</button><button class="btn ghost" id="el-u">+ Unit</button>${hasBldgs() ? '<button class="btn ghost" id="el-b">+ Building</button>' : ''}<button class="btn ghost" id="el-c">+ Component</button>`,
     mount(el, close) {
       draw(el);
+      $('#el-s', el).onclick = () => { close(); scheduleSheet(curView()); };
       $('#el-u', el).onclick = () => { close(); addUnitSheet('', 'unit'); };
       const eb = $('#el-b', el); if (eb) eb.onclick = () => { close(); addUnitSheet('', 'building'); };
       $('#el-c', el).onclick = () => { close(); addComponentSheet(); };
@@ -2675,17 +2916,41 @@ function askAnswer(unit, defectId, after) {
      to several conditions. Tap Done when finished.
    - A condition the chosen photos are already linked to shows "✓ Linked"; tapping it unlinks them again.
    - Straight after taking photos (fresh), a photo can still be deleted from the full-screen view. */
-function linkSheet(photos, fresh) {
-  const { component } = ctx();
-  const ds = defectsHere(component);
-  const unit = photos[0].unit;
-  const gidHere = itemCid(generalId(component), curItem());
+function linkSheet(photos, fresh, lopts = {}) {
+  const P = S.project, unit = photos[0].unit;
+  // 1.16.0: any component offered at this unit (or building) can be chosen, and every component's conditions searched
+  const comps = compsFor(unit);
+  const here = ctx().unit === unit ? ctx().component : null;
+  let comp = comps.includes(here) ? here : comps.includes(photos[0].component) ? photos[0].component : comps[0];
+  const itemSel = {};   // component -> item number chosen on this page
+  const itemOf = c => {
+    if (!isMulti(c)) return null;
+    const its = itemsOf(unit, c);
+    if (itemSel[c] && its.some(x => x.n === itemSel[c])) return itemSel[c];
+    const cur = c === here && ctx().unit === unit ? curItem() : null;
+    return cur || (its[0] ? its[0].n : null);
+  };
+  const dsFor = (c, n) => defectsFor(c).map(d => n ? defectById(itemCid(d.id, n)) : d);
+  let q = '';
   const sel = new Set(photos.map(p => p.id));
   const so = fresh ? sessionOpts(photos) : {};
   let multi = !!S.settings.linkMulti, sheet = null;
   const pl = n => `${n} photo${n === 1 ? '' : 's'}`;
   const chosen = () => photos.filter(p => sel.has(p.id));
   const linkedTo = (list, id) => list.filter(p => p.defectIds.includes(id)).length;
+  const condRow = (cs, id, html, d, general) => {
+    const tot = linkedTo(photos, id), mine = cs.length && linkedTo(cs, id) === cs.length;
+    const acts = mine
+      ? `<button class="mini on" data-unlinksel="${esc(id)}" aria-label="Linked. Tap to unlink">✓ Linked</button>${d && !isTyped(d) ? `<button class="mini red" data-link1="${esc(id)}">+ 1</button>` : d ? `<button class="mini dark" data-linkans="${esc(id)}">+ answer</button>` : ''}`
+      : d ? linkActs(d) : `<button class="mini" data-link="${esc(id)}">Link</button>`;
+    return `<div class="link-row${general ? ' general-row top' : ''}${tot ? ' has-link' : ''}"><span>${html}${tot ? ` <span class="lchip">🔗 ${tot}</span>` : ''}</span><span class="acts">${acts}</span></div>`;
+  };
+  const dRow = (cs, d, extra) => {
+    const o = getObs(unit, d.id);
+    const shown = o && (o.value || (isTyped(d) && o.ans ? o.ans : ''));
+    return condRow(cs, d.id, `${d.code ? `<b>${esc(d.code)}</b> ` : ''}${esc(d.label)} ${shown ? `<span class="vchip" data-v="${esc(o.value || 'ans')}">${esc(shown)}</span>` : ''}${extra ? `<span class="sub">${esc(extra)}</span>` : ''}`, d);
+  };
+  const matches = (d, words) => { const t = ((d.code || '') + ' ' + d.label).toLowerCase(); return words.every(w => t.includes(w)); };
   const draw = el => {
     const n = photos.length, k = sel.size, anyLinked = photos.some(p => p.defectIds.length), rest = photos.filter(p => !p.defectIds.length);
     $('h2', el).textContent = fresh ? (n > 1 ? `${n} photos saved — link them?` : 'Photo saved — link it?') : `Link ${pl(n)}`;
@@ -2695,34 +2960,50 @@ function linkSheet(photos, fresh) {
       ? `<span class="ls-count"><b>${k} of ${n}</b> chosen</span><span class="acts">${rest.length && rest.length < n ? `<button class="mini" id="ls-rest">Not linked yet (${rest.length})</button>` : ''}<button class="mini" id="ls-all">${k === n ? 'None' : 'All'}</button></span>`
       : `<span class="ls-count">${esc(photos[0].name)}</span>`;
     const cs = chosen();
-    const row = (id, html, d) => {
-      const tot = linkedTo(photos, id), mine = cs.length && linkedTo(cs, id) === cs.length;
-      const acts = mine
-        ? `<button class="mini on" data-unlinksel="${esc(id)}" aria-label="Linked. Tap to unlink">✓ Linked</button>${d && !isTyped(d) ? `<button class="mini red" data-link1="${esc(id)}">+ 1</button>` : d ? `<button class="mini dark" data-linkans="${esc(id)}">+ answer</button>` : ''}`
-        : d ? linkActs(d) : `<button class="mini" data-link="${esc(id)}">Link</button>`;
-      return `<div class="link-row${d ? '' : ' general-row top'}${tot ? ' has-link' : ''}"><span>${html}${tot ? ` <span class="lchip">🔗 ${tot}</span>` : ''}</span><span class="acts">${acts}</span></div>`;
-    };
-    $('.ls-conds', el).innerHTML = `<label class="check ls-multi"><input type="checkbox" id="ls-multi" ${multi ? 'checked' : ''}><span>Link to more than one condition<span class="hint">Keeps this page open after each Link.</span></span></label>
-      ${row(gidHere, `<b>General photo</b> · ${esc(component)}<span class="sub">For this ${kindWord(unit).toLowerCase()} and component, not one particular condition</span>`, null)}
-      ${ds.map(d => {
-        const o = getObs(unit, d.id);
-        const shown = o && (o.value || (isTyped(d) && o.ans ? o.ans : ''));
-        return row(d.id, `${d.code ? `<b>${esc(d.code)}</b> ` : ''}${esc(d.label)} ${shown ? `<span class="vchip" data-v="${esc(o.value || 'ans')}">${esc(shown)}</span>` : ''}`, d);
-      }).join('')}
-      <p class="note">Tap photos to choose which ones to link. <b>Link + 1</b> also marks the condition defective; <b>Link + answer</b> asks for the count, measurement or answer. Photos left unlinked stay in this ${kindWord(unit).toLowerCase()}’s folder.</p>`;
+    // component chips (the one the photos were taken under is marked), then the window / door chips
+    const takenUnder = new Set(photos.map(p => p.takenDuring || p.component));
+    $('.ls-comps', el).innerHTML = comps.length > 1 ? comps.map(c => `<button class="cchip" data-lcomp="${esc(c)}" aria-pressed="${c === comp && !q}">${esc(c)}${takenUnder.has(c) ? ' <span class="dot" aria-label="taken here">●</span>' : ''}</button>`).join('') : '';
+    const it = itemOf(comp), its = isMulti(comp) ? itemsOf(unit, comp) : [];
+    $('.ls-items', el).innerHTML = isMulti(comp) && !q ? `${its.map(x => `<button class="cchip sm" data-litem="${x.n}" aria-pressed="${x.n === it}">${esc(x.label)}</button>`).join('')}<button class="cchip sm add" data-litem-add>+ Add ${esc(comp.toLowerCase())}</button>` : '';
+    let list;
+    if (q) {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const parts = [];
+      for (const c of comps) {
+        const base = defectsFor(c).filter(d => matches(d, words)); if (!base.length) continue;
+        const n2 = itemOf(c);
+        if (isMulti(c) && !n2) { parts.push(`<div class="tray-h">${esc(c)}</div><p class="note">${base.length} match${base.length > 1 ? 'es' : ''}, but there’s no ${esc(c.toLowerCase())} at this ${kindWord(unit).toLowerCase()} yet. <button class="mini" data-lcomp="${esc(c)}">Go to ${esc(c)}</button></p>`); continue; }
+        parts.push(`<div class="tray-h">${esc(c)}${n2 ? ' · ' + esc(itemLabel(unit, c, n2)) : ''}</div>` + base.map(d => dRow(cs, n2 ? defectById(itemCid(d.id, n2)) : d)).join(''));
+      }
+      list = parts.length ? parts.join('') : `<p class="note">No condition at any component matches “${esc(q)}”.</p>`;
+    } else if (isMulti(comp) && !it) {
+      list = `<p class="note">No ${esc(comp.toLowerCase())}s at this ${kindWord(unit).toLowerCase()} yet. Tap <b>+ Add ${esc(comp.toLowerCase())}</b> above to add one, then link to its conditions.</p>`;
+    } else {
+      const gid = itemCid(generalId(comp), it);
+      list = condRow(cs, gid, `<b>General photo</b> · ${esc(comp)}${it ? ' · ' + esc(itemLabel(unit, comp, it)) : ''}<span class="sub">For this ${kindWord(unit).toLowerCase()} and component, not one particular condition</span>`, null, true)
+        + dsFor(comp, it).map(d => dRow(cs, d)).join('');
+    }
+    $('.ls-list', el).innerHTML = list + `<p class="note">Tap photos to choose which ones to link. <b>Link + 1</b> also marks the condition defective; <b>Link + answer</b> asks for the count, measurement or answer. A photo linked to another component’s condition moves to that component’s folder. Photos left unlinked stay in this ${kindWord(unit).toLowerCase()}’s folder.</p>`;
     $('.sheet-foot', el).innerHTML = fresh
       ? `<button class="btn ghost" data-close>${anyLinked ? 'Done' : 'Keep unlinked'}</button><button class="btn" id="again">Take another</button>`
       : `<button class="btn ghost" data-close>${anyLinked ? 'Done' : 'Cancel'}</button>`;
     applyThumbSize($('.sheet-body', el)); hydrateThumbs(el);
+    const on = $('.ls-comps [aria-pressed="true"]', el); if (on) { const r = on.parentElement; if (on.offsetLeft < r.scrollLeft || on.offsetLeft + on.offsetWidth > r.scrollLeft + r.clientWidth) r.scrollLeft = on.offsetLeft - 8; }
   };
   const redraw = () => { if (!sheet || !sheet.el.isConnected) return; for (const id of [...sel]) if (!photos.some(p => p.id === id)) sel.delete(id); if (!photos.length) { sheet.close(); return; } draw(sheet.el); };
   sheet = openSheet({
     title: ' ',
-    body: `${sizeSegHTML()}<div class="ls-photos"></div><div class="ls-bar"></div><div class="ls-conds"></div>`,
+    body: `${sizeSegHTML()}<div class="ls-photos"></div><div class="ls-bar"></div><div class="ls-conds">
+      <label class="check ls-multi"><input type="checkbox" id="ls-multi" ${multi ? 'checked' : ''}><span>Link to more than one condition<span class="hint">Keeps this page open after each Link.</span></span></label>
+      <input class="search ls-q" type="search" placeholder="Search conditions in every component" aria-label="Search conditions" autocomplete="off" enterkeyhint="search">
+      <div class="cchips ls-comps"></div><div class="cchips ls-items"></div><div class="ls-list"></div></div>`,
     foot: ' ',
     mount(el, close) {
       const body = $('.sheet-body', el); body.classList.add('ls');
       draw(el);
+      const qi = $('.ls-q', el);
+      qi.addEventListener('input', () => { q = qi.value.trim(); draw(el); });
+      if (lopts.other) setTimeout(() => qi.focus(), 300);
       document.addEventListener('sessionchange', redraw);
       dragSelect($('.ls-photos', el), 'photo', id => sel.has(id), (id, on) => { on ? sel.add(id) : sel.delete(id); }, () => draw(el));
       el.addEventListener('change', e => { if (e.target.id === 'ls-multi') { multi = e.target.checked; S.settings.linkMulti = multi; saveSettings(); } });
@@ -2732,6 +3013,17 @@ function linkSheet(photos, fresh) {
         if (e.target.closest('#again')) { close(); capture(null); return; }
         if (e.target.closest('#ls-all')) { if (sel.size === photos.length) sel.clear(); else photos.forEach(p => sel.add(p.id)); draw(el); return; }
         if (e.target.closest('#ls-rest')) { sel.clear(); photos.filter(p => !p.defectIds.length).forEach(p => sel.add(p.id)); draw(el); return; }
+        const lc = e.target.closest('[data-lcomp]');
+        if (lc) { comp = lc.dataset.lcomp; q = ''; qi.value = ''; draw(el); $('.ls-conds', el).scrollTop = 0; return; }
+        const li = e.target.closest('[data-litem]');
+        if (li) { itemSel[comp] = +li.dataset.litem; draw(el); return; }
+        if (e.target.closest('[data-litem-add]')) {
+          const key = itemsKey(unit, comp); P.inst = P.inst || {};
+          const its = P.inst[key] = P.inst[key] || [];
+          const nn = Math.max(0, ...its.map(x => x.n)) + 1;
+          its.push({ n: nn, label: `${comp} ${nn}`, at: Date.now() }); itemSel[comp] = nn;
+          await saveProject(); draw(el); toast(`${comp} ${nn} added`); return;
+        }
         const z = e.target.closest('[data-zoom]');
         if (z) { previewPhotos(photos.map(x => x.id), photos.findIndex(x => x.id === z.dataset.zoom), { ...so, isSel: id => sel.has(id), toggle: id => { sel.has(id) ? sel.delete(id) : sel.add(id); draw(el); } }); return; }
         const t = e.target.closest('.ls-photos [data-photo]');
@@ -2745,7 +3037,7 @@ function linkSheet(photos, fresh) {
         }
         const id = b.dataset.link || b.dataset.link1 || b.dataset.linkans; const v = b.dataset.link1 ? '1' : null;
         for (const p of cs) await linkPhoto(p, id, v);
-        const label = condById(id).label, rest = photos.filter(p => !p.defectIds.length);
+        const cd = condById(id), label = cd.label + (cd.component !== here && !cd.general ? ` (${cd.component})` : ''), rest = photos.filter(p => !p.defectIds.length);
         if (multi) { draw(el); renderList(); toast(`${pl(cs.length)} linked to ${label}${v ? ' · marked 1' : ''}`); }
         else if (rest.length) { sel.clear(); rest.forEach(p => sel.add(p.id)); draw(el); renderList(); toast(`${pl(cs.length)} linked to ${label}${v ? ' · marked 1' : ''} · ${rest.length} still to link`); }
         else { close(); toast(`Linked to ${label}${v ? ' · marked 1' : ''}`); }
@@ -2884,7 +3176,7 @@ async function goToMissing(key) {
   showMissNav(i, list.length);
   requestAnimationFrame(() => {
     const sec = document.querySelector(`.defect[data-d="${CSS.escape(m.d.id)}"]`);
-    if (sec) { sec.scrollIntoView({ block: 'center', behavior: 'smooth' }); sec.classList.remove('flash'); void sec.offsetWidth; sec.classList.add('flash'); }
+    if (sec) { sec.hidden = false; sec.scrollIntoView({ block: 'center', behavior: 'smooth' }); sec.classList.remove('flash'); void sec.offsetWidth; sec.classList.add('flash'); }
   });
 }
 function nextMissing() {
@@ -3077,7 +3369,7 @@ function previewPhotos(ids, start = 0, opts = {}) {
   ids = ids.filter(id => photoById(id)); if (!ids.length) return;
   let i = Math.max(0, Math.min(ids.length - 1, start)), url = null, token = 0, armed = null;
   const ov = document.createElement('div'); ov.className = 'pv'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Photo preview');
-  ov.innerHTML = `<div class="pv-top"><span class="pv-info"></span><span class="pv-acts">${opts.del ? '<button class="pv-del" hidden>Delete</button>' : ''}<button class="pv-x" aria-label="Close">✕</button></span></div>
+  ov.innerHTML = `<div class="pv-top"><span class="pv-info"></span><span class="pv-acts"><button class="pv-turn" data-turn="-90" aria-label="Turn left" hidden>⟲</button><button class="pv-turn" data-turn="90" aria-label="Turn right" hidden>⟳</button>${opts.del ? '<button class="pv-del" hidden>Delete</button>' : ''}<button class="pv-x" aria-label="Close">✕</button></span></div>
     <div class="pv-stage"></div>
     <div class="pv-film"></div>
     <div class="pv-bot"><button class="pv-nav" data-pv="-1" aria-label="Previous">‹</button>
@@ -3102,6 +3394,7 @@ function previewPhotos(ids, start = 0, opts = {}) {
     ov.querySelector('[data-pv="-1"]').disabled = !i; ov.querySelector('[data-pv="1"]').disabled = i >= ids.length - 1;
     const sb = $('.pv-sel', ov); if (sb) { const on = opts.isSel(p.id); sb.classList.toggle('on', on); sb.textContent = on ? '✓ Selected' : 'Select'; }
     const db = $('.pv-del', ov); if (db) { clearTimeout(armed); armed = null; db.classList.remove('arm'); db.textContent = 'Delete'; db.hidden = !(opts.canDel && opts.canDel(p)); }
+    ov.querySelectorAll('.pv-turn').forEach(b => b.hidden = !canTurn(p));
   }
   async function show() {
     const my = ++token, p = photoById(ids[i]); freeUrl();
@@ -3153,6 +3446,14 @@ function previewPhotos(ids, start = 0, opts = {}) {
     const n = e.target.closest('[data-pv]'); if (n) { go(+n.dataset.pv); return; }
     const f = e.target.closest('[data-f]'); if (f) { const k = ids.indexOf(f.dataset.f); if (k >= 0 && k !== i) { i = k; show(); } return; }
     if (e.target.closest('.pv-sel')) { opts.toggle(ids[i]); marks(); return; }
+    const tn = e.target.closest('[data-turn]');
+    if (tn) {   // 1.16.0: turn the photo a quarter turn
+      const p = photoById(ids[i]), deg = +tn.dataset.turn, img = $('img.pv-img', stage);
+      if (img && !img.classList.contains('zoomed')) { img.style.transition = 'transform .2s'; img.style.transform = `rotate(${deg}deg) scale(.8)`; }
+      try { if (await turnPhoto(p, deg)) { if (photoById(ids[i]) === p) show(); toast(`Photo #${p.seq} turned ${deg > 0 ? 'right' : 'left'} · it will be exported again`); } }
+      catch (err) { toast('Couldn’t turn the photo: ' + (err.message || err)); if (photoById(ids[i]) === p) show(); }
+      return;
+    }
     const db = e.target.closest('.pv-del');
     if (db) {
       // two taps, so a photo can't be deleted by a slip of the thumb
@@ -3173,7 +3474,7 @@ function previewPhotos(ids, start = 0, opts = {}) {
 }
 async function viewPhoto(id) {
   const p = photoById(id); if (!p) return;
-  const blob = hasBlob(p) ? await get('blobs', id) : null; const url = blob ? URL.createObjectURL(blob) : '';
+  const blob = hasBlob(p) ? await get('blobs', id) : null; let url = blob ? URL.createObjectURL(blob) : '';
   const tsrc = url ? '' : await thumbSrc(id);
   const comp = !p.defectIds.length && ctx().unit === p.unit && ctx().component ? ctx().component : p.component;
   const here = ctx().unit === p.unit && comp === ctx().component;
@@ -3182,6 +3483,7 @@ async function viewPhoto(id) {
   const draw = el => {
     $('.sheet-body', el).innerHTML = `${isVideo(p) && url ? `<video class="viewer-img" src="${url}" controls playsinline preload="metadata"></video>` : `<div class="viewer-wrap"><img class="viewer-img zoomable" src="${url || tsrc}" alt="" draggable="false"></div><p class="note viewer-hint">Pinch or double-tap the photo to zoom.</p>`}
       ${url ? '' : `<p class="note">The full-size file was exported and removed from this phone to free space${p.rcv ? ` (the PC confirmed it has it${p.rcv.made ? ', ' + esc(String(p.rcv.made).slice(0, 10)) : ''})` : ''}. This is the thumbnail.</p>`}
+      ${canTurn(p) ? '<div class="turn-row"><button class="mini" data-vturn="-90">⟲ Turn left</button><button class="mini" data-vturn="90">⟳ Turn right</button></div>' : ''}
       <div class="fname">${esc(p.name)}</div>
       <div class="path">Original: ${esc(origNameOf(p))}</div>
       <div class="path">${esc(photoPath(p))} · ${fmtTime(p.takenAt)} · ${mb(p.size || 0)}</div>
@@ -3189,13 +3491,22 @@ async function viewPhoto(id) {
       ${p.defectIds.length ? p.defectIds.map(d => { const df = condById(d); return `<div class="link-row"><span>${esc(df ? df.label : d)}</span><span class="acts"><button class="mini" data-unlink="${d}">Unlink</button></span></div>`; }).join('') : '<p class="note">Not linked to a condition yet.</p>'}
       <div class="section-h">Link to another condition</div>
       ${ds.filter(d => !p.defectIds.includes(d.id)).map(d => `<div class="link-row"><span>${esc(d.label)}</span><span class="acts">${linkActs(d)}</span></div>`).join('')}
-      ${comp && vg && !p.defectIds.includes(vg) ? `<div class="link-row general-row"><span><b>General photo</b> · ${esc(comp)}<span class="sub">Not one particular condition</span></span><span class="acts"><button class="mini" data-link="${esc(vg)}">Link</button></span></div>` : ''}`;
+      ${comp && vg && !p.defectIds.includes(vg) ? `<div class="link-row general-row"><span><b>General photo</b> · ${esc(comp)}<span class="sub">Not one particular condition</span></span><span class="acts"><button class="mini" data-link="${esc(vg)}">Link</button></span></div>` : ''}
+      <button class="add-row" id="vp-other">Link to a condition in another component…</button>`;
   };
   openSheet({
     title: 'Photo', body: '', foot: `<button class="btn" data-close>Done</button>`,
     mount(el, close) {
       draw(el); zoomable($('.viewer-img.zoomable', el));
       el.addEventListener('click', async e => {
+        if (e.target.closest('#vp-other')) { close(); linkSheet([p], false, { other: true }); return; }
+        const tv = e.target.closest('[data-vturn]');
+        if (tv) {
+          tv.disabled = true;
+          try { if (await turnPhoto(p, +tv.dataset.vturn)) { const nb = await get('blobs', p.id); if (nb) { if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(nb); } draw(el); zoomable($('.viewer-img.zoomable', el)); toast('Turned · it will be exported again'); } }
+          catch (err) { toast('Couldn’t turn the photo: ' + (err.message || err)); tv.disabled = false; }
+          return;
+        }
         const b = e.target.closest('[data-unlink],[data-link],[data-link1],[data-linkans]');
         if (b) {
           if (b.dataset.unlink) {
@@ -3380,13 +3691,67 @@ function renderList() {
     }
   }
   const ds = defectsHere(st.component);
-  list.innerHTML = (multi ? itemBarHTML() : '') + (ds.length ? '' : `<div class="empty"><h2>No conditions yet</h2>${esc(st.component)} has no defect conditions. Add the first one below.</div>`)
-    + ds.map(defectHTML).join('') + `
+  const key = st.unit + '|' + st.component; if (CF.key !== key) { CF.key = key; CF.q = ''; }   // the search starts afresh at each unit and component
+  list.innerHTML = (multi ? itemBarHTML() : '') + (ds.length ? condToolsHTML() : `<div class="empty"><h2>No conditions yet</h2>${esc(st.component)} has no defect conditions. Add the first one below.</div>`)
+    + ds.map(defectHTML).join('') + `<div class="cf-none" hidden></div><div class="cf-other" hidden></div>
     <button class="add-row" id="add-defect">+ Add defect condition to ${esc(st.component)}</button>
     ${generalHTML()}`;
   $('#add-defect').onclick = addDefectSheet;
   if (multi) bindItemBar(list);
+  if (ds.length) bindCondTools(list);
   hydrateThumbs(list);
+}
+/* 1.16.0: filter the conditions (All / To do / Recorded) and search them by name or code. The search also lists matches
+   in the unit's other components; tap one to go there. The filter is applied when the list is drawn or the filter
+   changes, so a condition you've just recorded stays on screen (to fix a slip) until the list is next redrawn. */
+const CF = { key: '', q: '' };
+const condFilter = () => ['todo', 'done'].includes(S.settings.condFilter) ? S.settings.condFilter : 'all';
+function condToolsHTML() {
+  const f = condFilter();
+  return `<div class="cond-tools"><div class="cf-row"><input class="search cf-q" type="search" value="${esc(CF.q)}" placeholder="Search conditions" aria-label="Search conditions" autocomplete="off" enterkeyhint="search">
+      <div class="seg cf-seg" role="radiogroup" aria-label="Show">${[['all', 'All'], ['todo', 'To do'], ['done', 'Recorded']].map(([v, l]) => `<button role="radio" data-cf="${v}" aria-checked="${f === v}">${l}</button>`).join('')}</div></div>
+    <div class="cf-count" hidden></div></div>`;
+}
+function bindCondTools(list) {
+  const qi = $('.cf-q', list);
+  qi.addEventListener('input', () => { CF.q = qi.value; applyCondFilter(); });
+  list.querySelectorAll('[data-cf]').forEach(b => b.onclick = () => { S.settings.condFilter = b.dataset.cf; saveSettings(); list.querySelectorAll('[data-cf]').forEach(x => x.setAttribute('aria-checked', x === b)); applyCondFilter(); });
+  applyCondFilter();
+}
+function applyCondFilter() {
+  const list = $('#list'); if (!list || !$('.cond-tools', list)) return;
+  const st = S.project.state, f = condFilter(), words = CF.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = d => { const t = ((d.code || '') + ' ' + d.label).toLowerCase(); return words.every(w => t.includes(w)); };
+  const ds = defectsHere(st.component); let shown = 0;
+  for (const d of ds) {
+    const el = list.querySelector(`.defect[data-d="${CSS.escape(d.id)}"]`); if (!el) continue;
+    const rec = recorded(getObs(st.unit, d.id));
+    const show = hit(d) && (f === 'all' || (f === 'done') === rec);
+    el.hidden = !show; if (show) shown++;
+  }
+  const filtered = f !== 'all' || words.length;
+  const cnt = $('.cf-count', list); cnt.hidden = !filtered;
+  if (filtered) cnt.innerHTML = `Showing ${shown} of ${ds.length} condition${ds.length === 1 ? '' : 's'} <button class="mini" id="cf-clear">Show all</button>`;
+  const none = $('.cf-none', list); none.hidden = !(filtered && !shown);
+  if (!none.hidden) none.innerHTML = `<p class="note">${words.length ? `No ${f === 'todo' ? 'condition still to do' : f === 'done' ? 'recorded condition' : 'condition'} here matches “${esc(CF.q.trim())}”.` : f === 'todo' ? '✓ Every condition here is recorded.' : 'Nothing recorded here yet.'}</p>`;
+  const cl = $('#cf-clear', list); if (cl) cl.onclick = () => { CF.q = ''; $('.cf-q', list).value = ''; S.settings.condFilter = 'all'; saveSettings(); list.querySelectorAll('[data-cf]').forEach(x => x.setAttribute('aria-checked', x.dataset.cf === 'all')); applyCondFilter(); };
+  // matches in the unit's other components
+  const oth = $('.cf-other', list), rows = [];
+  if (words.length) for (const c of compsFor(st.unit)) {
+    if (c === st.component) continue;
+    for (const d of defectsFor(c).filter(hit)) rows.push(`<button class="cf-go" data-cf-comp="${esc(c)}" data-cf-d="${esc(d.id)}"><span>${d.code ? `<b>${esc(d.code)}</b> ` : ''}${esc(d.label)}<span class="sub">${esc(c)}${isMulti(c) ? ' · one per item' : ''}</span></span><span class="meta">›</span></button>`);
+  }
+  oth.hidden = !rows.length;
+  if (rows.length) {
+    oth.innerHTML = `<div class="section-h">In other components · ${rows.length}</div>${rows.slice(0, 40).join('')}${rows.length > 40 ? `<p class="note">…and ${rows.length - 40} more. Type more of the name to narrow it down.</p>` : ''}`;
+    oth.querySelectorAll('[data-cf-comp]').forEach(b => b.onclick = async () => {
+      const c = b.dataset.cfComp, did = b.dataset.cfD;
+      st.component = c; CF.key = st.unit + '|' + c; CF.q = '';
+      await saveProject(); render();
+      const n = isMulti(c) ? curItem() : null, el = document.querySelector(`.defect[data-d="${CSS.escape(itemCid(did, n))}"]`);
+      if (el) { el.hidden = false; el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600); }
+    });
+  }
 }
 // The component's General notes & photos box (photos here belong to the unit and component, not one defect).
 function generalHTML() {

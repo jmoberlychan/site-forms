@@ -274,6 +274,12 @@ async function copyEntry(j, i, F, known, R) {
     // an empty file is what an interrupted copy leaves (the browser creates the file before writing into it):
     // there's no photo in it to lose, so it's filled in rather than kept beside a "(2)" copy
     if (sz === 0) { target = cand; R.filled++; break; }
+    // 1.16.0: a photo turned in the app has the same name but a different size. Keep whichever copy was changed last.
+    if (/\.jpe?g$/i.test(base)) {
+      const pick = await turnedPick(j, en, F, cand);
+      if (pick === 'older') { known.set(F.rel + '/' + cand, sz); markDone(j, i); R.olderTurn++; return; }
+      if (pick === 'newer') { target = cand; R.turned++; break; }
+    }
     k++;
   }
   if (target !== base) R.conflicts.push(`${en.name}  →  ${target}`);
@@ -283,6 +289,43 @@ async function copyEntry(j, i, F, known, R) {
     rec.size = en.usize; delete rec.wait;
     known.set(F.rel + '/' + target, en.usize); markDone(j, i); R.added++; P.work += en.usize;
   } catch (e) { if (F.names.get(target) === rec) F.names.delete(target); throw e; } finally { ok(); }
+}
+/* 1.16.0: when a photo is turned in the app, only its EXIF orientation changes, its EXIF "changed" time (DateTime) is set,
+   and a "Site Defects: turned" note is added (which also makes it a different size). So when a ZIP brings a photo with
+   the same name as one already here but a different size, and either copy carries that note, the copy with the later
+   "changed" time wins: an older copy already here is replaced, and an older copy arriving is skipped. Nothing else is
+   ever overwritten. */
+async function jpegStamp(blob) {
+  const u8 = new Uint8Array(await blob.slice(0, 256 * 1024).arrayBuffer());
+  if (u8[0] !== 0xFF || u8[1] !== 0xD8) return null;
+  for (let pos = 2; pos + 10 < u8.length;) {
+    if (u8[pos] !== 0xFF) return null;
+    const mk = u8[pos + 1]; if (mk === 0xFF) { pos++; continue; }
+    if (mk === 0xDA || mk === 0xD9) return null;
+    const len = (u8[pos + 2] << 8) | u8[pos + 3];
+    if (mk === 0xE1 && u8[pos + 4] === 0x45 && u8[pos + 5] === 0x78 && u8[pos + 6] === 0x69 && u8[pos + 7] === 0x66) {
+      const t = u8.subarray(pos + 10, Math.min(u8.length, pos + 2 + len)), dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
+      if (t.length < 8) return null;
+      const le = t[0] === 0x49, g16 = o => dv.getUint16(o, le), g32 = o => dv.getUint32(o, le);
+      const str = (o, n) => { let x = ''; for (let k = 0; k < n && o + k < t.length; k++) x += String.fromCharCode(t[o + k]); return x; };
+      const ifd = off => { const m = new Map(); if (!off || off + 2 > t.length) return m; const n = g16(off); for (let k = 0; k < n; k++) { const e = off + 2 + k * 12; if (e + 12 > t.length) break; m.set(g16(e), { type: g16(e + 2), count: g32(e + 4), e }); } return m; };
+      const val = x => x.count <= 4 ? str(x.e + 8, x.count) : str(g32(x.e + 8), x.count);
+      const i0 = ifd(g32(4)), dt = i0.get(306) ? val(i0.get(306)).replace(/\0+$/, '') : '';
+      const ep = i0.get(34665), ex = ep ? ifd(g32(ep.e + 8)) : new Map(), uc = ex.get(37510);
+      return { dt, turned: !!uc && /Site Defects: turned/.test(val(uc)) };
+    }
+    pos += 2 + len;
+  }
+  return null;
+}
+async function turnedPick(j, en, F, cand) {
+  try {
+    const have = await withConn(async () => (await F.h.getFileHandle(cand)).getFile(), cand);
+    const a = await jpegStamp(have), b = await jpegStamp(await entryStream(j.f, en));
+    if (!a || !b || !(a.turned || b.turned)) return null;
+    if (!a.dt || !b.dt) return b.turned && !a.turned ? 'newer' : a.turned && !b.turned ? 'older' : null;
+    return b.dt > a.dt ? 'newer' : 'older';
+  } catch (_) { return null; }
 }
 async function unpackAll(zipDir, dest, R, known, steps) {
   phase({ step: `Step 1 of ${steps}: copying`, label: 'Reading the ZIPs', kind: 'files' });
@@ -579,7 +622,7 @@ async function run() {
   if (C.running) return;
   C.running = true; C.paused = false; C.t0 = Date.now(); showButtons();
   $('#log').innerHTML = ''; progress(0); detail('');
-  const R = { roots: new Set(), added: 0, same: 0, filled: 0, conflicts: [], failed: [], sheetNotes: [], removedSheets: 0 };
+  const R = { roots: new Set(), added: 0, same: 0, filled: 0, turned: 0, olderTurn: 0, conflicts: [], failed: [], sheetNotes: [], removedSheets: 0 };
   const known = new Map();      // "<project folder>/Photos/…/name" -> size, checked or written in this run
   let finishedOk = false;
   try {
@@ -635,6 +678,8 @@ async function run() {
     log('');
     log(`Done in ${dur((Date.now() - C.t0) / 1000)}. ${R.added} new file(s) added, ${R.same} already there.`, 'ok');
     if (R.filled) log(`${R.filled} empty file(s) left by an earlier copy that was cut off were filled in.`, 'ok');
+    if (R.turned) log(`${R.turned} photo(s) turned in the app replaced their earlier copy.`, 'ok');
+    if (R.olderTurn) log(`${R.olderTurn} older cop${R.olderTurn === 1 ? 'y' : 'ies'} of photos since turned in the app were skipped (the newer copy is already there).`, 'ok');
     if (R.conflicts.length) { log(`${R.conflicts.length} file(s) had the same name as a different file already there. Both were kept:`, 'warn'); R.conflicts.forEach(c => log('  ' + c, 'warn')); }
     if (R.sheetNotes.length) { log('Spreadsheets (photos and the receipt are not affected):', 'warn'); R.sheetNotes.forEach(c => log('  ' + c, 'warn')); }
     if (R.failed.length) { log(`${R.failed.length} file(s) could not be unpacked. They are NOT in the receipt, so the phones keep them:`, 'err'); R.failed.forEach(c => log('  ' + c, 'err')); }
