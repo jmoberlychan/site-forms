@@ -484,16 +484,45 @@ async function scanPhotos(projDir, root, known) {
    to another unit. The newest record of where each photo belongs (each export ZIP's "Photo index" file, and each
    inspector's newest spreadsheet) decides. Another copy is removed only when it has the same name and the same
    size as the copy in the right place, so nothing that isn't an exact duplicate is ever deleted. */
+// 1.17.0: the other photos named in the photo indexes, and their copies in Unsorted\Renamed (for the receipt)
+const others = new Map();   // photo name -> { size, at }
+async function otherCopy(projDir, name) {
+  const nf = e => e && (e.name === 'NotFoundError' || e.name === 'TypeMismatchError');
+  try {
+    return await withConn(async () => {
+      try { const u = await (await projDir.getDirectoryHandle('Unsorted')).getDirectoryHandle('Renamed'); return await (await u.getFileHandle(name)).getFile(); }
+      catch (e) { if (nf(e)) return null; throw e; }   // not there (yet): no retry
+    }, 'Unsorted\\Renamed\\' + name);
+  } catch (_) { return null; }
+}
+async function otherFiles(projDir) {
+  const out = [];
+  for (const [name] of others) { const f = await otherCopy(projDir, name); if (f && f.size) out.push({ rel: 'Unsorted/Renamed/' + name, name, size: f.size }); }
+  return out;
+}
 async function tidyPhotos(projDir, sheets, files, R) {
+  others.clear();
   const latest = new Map();   // photo name -> { path, size, at }
   const note = (name, path, size, at) => { if (!name || !/^Photos\//.test(path || '')) return; const o = latest.get(name); if (!o || at > o.at) latest.set(name, { path, size: +size || 0, at: +at || 0 }); };
   for (const s of sheets) if (s.data) for (const ph of s.data.photos || []) note(ph.name, ph.path, ph.size, s.data.exportedAt);
   let idxDir = null; try { idxDir = await projDir.getDirectoryHandle('Photo index'); } catch (_) {}
   if (idxDir) for await (const [name, h] of idxDir.entries()) {
     if (h.kind !== 'file' || !/\.json$/i.test(name)) continue;
-    try { const d = JSON.parse(await (await h.getFile()).text()); if (d && d.type === 'site-defects-photo-index') for (const ph of d.photos || []) note(ph.name, ph.path, ph.size, d.exportedAt); } catch (_) {}
+    try { const d = JSON.parse(await (await h.getFile()).text()); if (d && d.type === 'site-defects-photo-index') {
+      for (const ph of d.photos || []) note(ph.name, ph.path, ph.size, d.exportedAt);
+      for (const ph of d.other || []) { const o = others.get(ph.name); if (!o || +d.exportedAt > o.at) others.set(ph.name, { size: +ph.size || 0, at: +d.exportedAt || 0 }); }
+    } } catch (_) {}
   }
   const removed = new Set();
+  // 1.17.0: "other photos" (not for any unit) are only in Unsorted\Renamed. One that was moved there from a unit after
+  // being exported leaves its old sorted copy behind: that copy goes, once the Unsorted copy is here with the same size.
+  for (const c of files) {
+    const o = others.get(c.name); if (!o || c.size !== o.size) continue;
+    const L = latest.get(c.name); if (L && L.at > o.at) continue;   // moved back to a unit since
+    const u = await otherCopy(projDir, c.name); if (!u || u.size !== o.size) continue;
+    try { await withConn(() => c.dir.removeEntry(c.name), c.rel); removed.add(c); log(`  Tidied: ${c.rel} (now one of the other photos, in Unsorted\\Renamed)`); }
+    catch (e) { R.failed.push(`${c.rel} (old copy not removed: ${e.message})`); }
+  }
   if (!latest.size) return removed;
   const copies = new Map();   // file name -> [{ dir, rel, size }]
   for (const c of files) { if (!latest.has(c.name)) continue; if (!copies.has(c.name)) copies.set(c.name, []); copies.get(c.name).push(c); }
@@ -670,7 +699,9 @@ async function run() {
           R.sheetNotes.push(`${combinedName} could not be written (is it open in Excel?). Close it and click Combine again.`);
         }
       }
-      const n = await receipt(projDir, root, files.filter(f => !removed.has(f)));
+      const extra = await otherFiles(projDir);
+      if (extra.length) log(`  Other photos (not for a unit, in Unsorted\\Renamed): ${extra.length}`);
+      const n = await receipt(projDir, root, [...files.filter(f => !removed.has(f)), ...extra]);
       log(`  Photos in the folder: ${n}`);
       const empty = files.filter(f => !f.size && !removed.has(f));
       if (empty.length) { log(`  ${empty.length} empty file(s), left by a copy that was cut off. Put the ZIPs they came from in the ZIP folder and click Combine: they’re filled in. Until then the phones keep those photos.`, 'warn'); empty.slice(0, 20).forEach(f => log('    ' + f.rel, 'warn')); }

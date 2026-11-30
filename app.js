@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.16.2';
+const APP_VERSION = '1.17.0';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -154,14 +154,17 @@ function folderName(s) {
 // - unlinked photos: loose in Photos/<unit>/ (1.9.2), until they're linked
 // A photo already exported and removed from the phone stays where it was exported (its file can't be exported again).
 function unitDir(p, proj) { const e = proj && proj.units.find(u => u.label === p.unit); return 'Photos/' + (e && e.kind === 'building' ? BLDG_DIR + '/' : '') + folderName(p.unit) + '/'; }
-function componentPath(p, proj = S.project) { return unitDir(p, proj) + folderName(p.component) + '/' + p.name; }   // before 1.9.2, every photo went here
+function componentPath(p, proj = S.project) { if (p.other) return pathNow(p, proj); return unitDir(p, proj) + folderName(p.component) + '/' + p.name; }   // before 1.9.2, every photo went here
 // An item's photos (1.10.0) go one level deeper: Photos/<unit>/<component>/<Window 3>/
 function itemDir(p, proj) {
   const n = p.defectIds && p.defectIds.length ? splitCid(p.defectIds[0]).n : null; if (!n || !proj) return '';
   const it = ((proj.inst || {})[p.unit + '|' + p.component] || []).find(x => x.n === n);
   return folderName(it ? it.label : `${p.component} ${n}`) + '/';
 }
-function pathNow(p, proj = S.project) { return (p.defectIds && p.defectIds.length) ? unitDir(p, proj) + folderName(p.component) + '/' + itemDir(p, proj) + p.name : unitDir(p, proj) + p.name; }
+// 1.17.0: "other photos" (a weather screenshot, a lunch receipt) belong to the project, not to a unit: they're numbered
+// with everything else but only ever exported in Unsorted (Original names + Renamed), and never in the spreadsheet.
+const OTHER_PICK = '\u0001other';
+function pathNow(p, proj = S.project) { if (p.other) return 'Unsorted/Renamed/' + p.name; return (p.defectIds && p.defectIds.length) ? unitDir(p, proj) + folderName(p.component) + '/' + itemDir(p, proj) + p.name : unitDir(p, proj) + p.name; }
 function photoPath(p, proj = S.project) { return p.removed ? (p.expPath || componentPath(p, proj)) : pathNow(p, proj); }
 // When a photo's folder changes (linked, unlinked, moved), its sorted copy has to be exported again.
 function syncExport(p) { if (!p.removed && p.exp && p.exp.r && p.expPath && p.expPath !== pathNow(p)) p.exp.r = null; }
@@ -937,7 +940,8 @@ async function nextSeq(initials, dk) {
 }
 let persistAsked = false;
 async function addPhotos(files, linkDefectId, opts = {}) {
-  const { unit, component } = ctx();
+  const { unit, component } = opts.other ? { unit: '', component: '' } : ctx();
+  if (opts.other) linkDefectId = null;
   const initials = S.settings.initials;
   const added = [], failed = [];
   const list = [...files];
@@ -973,7 +977,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       if (!geo && fresh && !facts.hasGPS) { geo = await geoFor(opts.library ? Date.now() : takenAt, geoWait); if (!geo) geoWait = 0; }
       if (!vid) {
         try {
-          const st = await stampPhoto(full, reSaved ? f : full, { takenAt: facts.shotAt || takenAt, geo, upright: reSaved || !!f._thumb, lens: f._lens, zoom: f._zoom, desc: photoDesc(unit, component, initials), artist: initials, keep: !!opts.library });
+          const st = await stampPhoto(full, reSaved ? f : full, { takenAt: facts.shotAt || takenAt, geo, upright: reSaved || !!f._thumb, lens: f._lens, zoom: f._zoom, desc: opts.other ? `${S.project.number}${S.project.name ? ' ' + S.project.name : ''} | Other photo (not for a unit) | Inspector ${initials}` : photoDesc(unit, component, initials), artist: initials, keep: !!opts.library });
           full = st.blob; if (st.model) facts.model = st.model; if (st.shotAt) facts.shotAt = st.shotAt;
         } catch (e) { /* the photo is kept without the extra details rather than lost */ }
         // 1.13.1: store the photo as one plain block of bytes. A photo pieced together from parts of other files (the
@@ -994,6 +998,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       const meta = { id: uid(), projectId: S.project.id, kind: vid ? 'video' : 'photo', ext, name, origName: orig, unit, component, takenAt, initials, seq, size: full.size, defectIds: linkDefectId ? [linkDefectId] : [], exp: { r: null, o: null } };
       if (geo) { meta.geo = { lat: geo.lat, lon: geo.lon, alt: geo.alt, acc: geo.acc, t: geo.t }; if (geo.own) meta.geo.own = 1; }
       if (dk !== dateKey(takenAt)) meta.nameDay = dk;
+      if (opts.other) meta.other = 1;
       if (facts.shotAt && Math.abs(facts.shotAt - takenAt) > 60000) meta.shotAt = facts.shotAt;   // a library photo taken earlier
       meta.device = facts.model || S.settings.deviceModel || 'iPhone';
       // checksum for the ZIP: 1.13.1 works it out from the stored copy, in the background (crcIdle) or at export.
@@ -1341,9 +1346,10 @@ async function onFilesChosen(e) {
   const pc = pendingCapture || lastCapture || { defectId: null }; pendingCapture = null;
   let list = [...files];
   if (pc.library) { list = await libraryPlan(list); if (!list) return; }   // 1.16.0: in the order taken, named by the day chosen
-  const added = await addPhotos(list, pc.defectId, { library: !!pc.library });
+  const added = await addPhotos(list, pc.defectId, { library: !!pc.library, other: !!pc.other });
   if (!added.length) return;
   render();
+  if (pc.other) { toast(`${added.length} other photo${added.length > 1 ? 's' : ''} added`); otherSheet(); return; }
   if (pc.library) { toast(added.length + ' photo' + (added.length > 1 ? 's' : '') + ' added to unlinked'); openTray(); return; }
   if (!batch) batch = { defectId: pc.defectId, photos: [] };
   batch.photos.push(...added);
@@ -3151,12 +3157,12 @@ function openTray() {
         if (e.target.id === 't-link') { const ps = [...S.selecting].map(photoById).filter(Boolean); close(); linkSheet(ps, false); }
         if (e.target.id === 't-move') {
           const ps = [...S.selecting].map(photoById).filter(Boolean);
-          const to = await chooseUnit(`Move ${ps.length} photo${ps.length > 1 ? 's' : ''} to which ${hasBldgs() ? 'unit or building' : 'unit'}?`, ctx().unit);
+          const to = await chooseUnit(`Move ${ps.length} photo${ps.length > 1 ? 's' : ''} to which ${hasBldgs() ? 'unit or building' : 'unit'}?`, ctx().unit, true);
           if (!to) return;
           const from = ctx().unit, r = await movePhotosToUnit(ps, to);
           S.selecting.clear(); draw(el); render();
           const pl = n => `${n} photo${n === 1 ? '' : 's'}`;
-          if (r.moved) toast(`Moved ${pl(r.moved)} to ${kindWord(to).toLowerCase()} ${to}`);
+          if (r.moved) toast(to === OTHER_PICK ? `Moved ${pl(r.moved)} to Other photos` : `Moved ${pl(r.moved)} to ${kindWord(to).toLowerCase()} ${to}`);
           if (r.removed) alertSheet('Some photos stayed here', `${pl(r.removed)} ${r.removed === 1 ? 'was' : 'were'} already exported and removed from this phone (Free up space), so ${r.removed === 1 ? 'it stays' : 'they stay'} in ${kindWord(from).toLowerCase()} ${from}, where ${r.removed === 1 ? 'it was' : 'they were'} exported.`);
           else if (!r.moved) toast('Nothing was moved');
         }
@@ -3166,9 +3172,66 @@ function openTray() {
   });
 }
 
+/* ---------- Other photos (1.17.0) ----------
+   Photos that belong to the project but not to any unit or component: a screenshot of the weather, a lunch receipt.
+   They get the next photo number and the usual name, and their details are written in like any photo. They're only
+   ever exported in Unsorted (Original names + Renamed), whichever copies are chosen, and never appear in the
+   spreadsheet or the sorted Photos folders. The PC receipt confirms them in Unsorted\Renamed, so they're cleared
+   from the phone like any other photo. Unlinked photos can be moved here (Unlinked → Move), and back to a unit. */
+function addOtherPhotos(library) {
+  if (!S.project) return;
+  if (!S.settings.initials) { toast('Enter your initials first (Settings)'); return; }
+  if (storageBlocked()) return;
+  pendingCapture = { defectId: null, other: true, library: !!library }; geoStart();
+  const inp = $(library ? '#lib-input' : '#cam-input'); inp.value = ''; watchPicker(inp); inp.click();
+}
+function otherSheet() {
+  if (!S.project) return;
+  const sel = new Set();
+  const list = () => S.photos.filter(x => x.other);
+  const draw = el => {
+    const ps = list(), n = sel.size;
+    $('.sheet-body', el).innerHTML = `${ps.length ? sizeSegHTML() : ''}<p class="note">For photos that aren’t about any unit or component, such as a screenshot of the weather or a lunch receipt. They’re numbered and renamed with the rest, and exported in <b>Unsorted</b> (Original names and Renamed) only, never in the sorted Photos folders or the spreadsheet.</p>
+      ${ps.length ? `<div class="thumbs" style="flex-wrap:wrap">${ps.map(p => thumbHTML(p, { selectable: false, badge: '#' + p.seq, zoom: true }).replace('class="thumb', `class="thumb${sel.has(p.id) ? ' sel' : ''}`).replace('<img', sel.has(p.id) ? '<span class="chk">✓</span><img' : '<img')).join('')}</div>`
+        : '<div class="empty"><h2>No other photos yet</h2>Add them from the library or take one.</div>'}`;
+    $('.sheet-foot', el).innerHTML = n
+      ? `<button class="btn ghost" id="o-clear">Clear</button><button class="btn" id="o-move">Move ${n} to a unit…</button>`
+      : `<button class="btn ghost" id="o-lib">＋ Library</button><button class="btn" id="o-cam">📷 Take photo</button>`;
+    applyThumbSize($('.sheet-body', el)); hydrateThumbs(el);
+  };
+  openSheet({
+    title: 'Other photos', body: '', foot: ' ',
+    mount(el, close) {
+      draw(el);
+      const body = $('.sheet-body', el);
+      dragSelect(body, 'photo', id => sel.has(id), (id, on) => { on ? sel.add(id) : sel.delete(id); }, () => draw(el));
+      el.addEventListener('click', async e => {
+        if (dragJustEnded()) return;
+        if (sizeClick(e, body)) { draw(el); return; }
+        if (e.target.closest('#o-lib')) { close(); addOtherPhotos(true); return; }
+        if (e.target.closest('#o-cam')) { close(); addOtherPhotos(false); return; }
+        if (e.target.closest('#o-clear')) { sel.clear(); draw(el); return; }
+        const z = e.target.closest('[data-zoom]');
+        if (z) { const ps = list(); previewPhotos(ps.map(x => x.id), ps.findIndex(x => x.id === z.dataset.zoom), { isSel: id => sel.has(id), toggle: id => { sel.has(id) ? sel.delete(id) : sel.add(id); draw(el); } }); return; }
+        const t = e.target.closest('[data-photo]');
+        if (t && body.contains(t)) { const id = t.dataset.photo; sel.has(id) ? sel.delete(id) : sel.add(id); draw(el); return; }
+        if (e.target.closest('#o-move')) {
+          const ps = [...sel].map(photoById).filter(Boolean);
+          const to = await chooseUnit(`Move ${ps.length} photo${ps.length > 1 ? 's' : ''} to which ${hasBldgs() ? 'unit or building' : 'unit'}?`, null);
+          if (!to) return;
+          const r = await movePhotosToUnit(ps, to);
+          sel.clear(); draw(el); render();
+          if (r.moved) toast(`Moved ${r.moved} photo${r.moved > 1 ? 's' : ''} to ${kindWord(to).toLowerCase()} ${to}: they’re in its Unlinked photos`);
+          if (r.removed) alertSheet('Some photos stayed here', `${r.removed} photo${r.removed > 1 ? 's were' : ' was'} already cleared from this phone after the PC confirmed ${r.removed > 1 ? 'them' : 'it'}, so ${r.removed > 1 ? 'they stay' : 'it stays'} with the other photos.`);
+        }
+      });
+    },
+    onClose() { render(); }
+  });
+}
 /* ---------- moving unlinked photos to another unit ---------- */
 // Pick a unit (scheduled first, searchable). Resolves with the unit label, or null if cancelled.
-function chooseUnit(title, exclude) {
+function chooseUnit(title, exclude, withOther) {
   return new Promise(res => {
     let done = false;
     const order = unitsInOrder('unit').filter(u => u.label !== exclude);
@@ -3180,6 +3243,7 @@ function chooseUnit(title, exclude) {
     openSheet({
       title,
       body: `<input class="search" type="search" placeholder="Search ${order.length} units${bl.length ? ` and ${bl.length} buildings` : ''}" aria-label="Search">
+        ${withOther ? `<ul class="list"><li data-q="other photos not for a unit"><button data-pick-unit="${OTHER_PICK}"><span>Other photos<span class="sub">Not for any unit: weather, receipts and so on. Exported in Unsorted only, not in the spreadsheet.</span></span><span class="meta">›</span></button></li></ul>` : ''}
         ${sch.length ? `<h3 class="list-h">Scheduled · ${sch.length}</h3><ul class="list">${sch.map(row).join('')}</ul><h3 class="list-h">Other units · ${rest.length}</h3>` : bl.length ? `<h3 class="list-h">Units · ${rest.length}</h3>` : ''}
         <ul class="list">${rest.map(row).join('')}</ul>
         ${bl.length ? `<h3 class="list-h">Buildings · ${bl.length}</h3><ul class="list">${bl.map(row).join('')}</ul>` : ''}`,
@@ -3200,6 +3264,24 @@ async function movePhotosToUnit(photos, unit) {
   const r = { moved: 0, removed: 0, linked: 0 };
   const d = await db(); const t = d.transaction('photos', 'readwrite');
   for (const p of photos) {
+    // 1.17.0: to or from the other photos
+    if (unit === OTHER_PICK) {
+      if (p.other) continue;
+      if (p.defectIds.length) { r.linked++; continue; }
+      if (p.removed) { r.removed++; continue; }
+      p.movedFrom = p.movedFrom || p.unit; p.other = 1; p.unit = ''; p.component = '';
+      p.exp = p.exp && p.exp.o ? { r: p.exp.o, o: p.exp.o } : { r: null, o: null };   // already in Unsorted on the PC, or export it there
+      p.expPath = p.exp.r ? pathNow(p) : null;
+      t.objectStore('photos').put(p); r.moved++; continue;
+    }
+    if (p.other) {
+      if (p.removed) { r.removed++; continue; }
+      delete p.other; delete p.expPath; p.unit = unit;
+      const cs = compsFor(unit); p.component = unit === ctx().unit && cs.includes(ctx().component) ? ctx().component : (cs[0] || '');
+      if (p.movedFrom === unit) delete p.movedFrom;
+      p.exp = { ...(p.exp || {}), r: null };   // its sorted copy goes into the unit's folder
+      t.objectStore('photos').put(p); r.moved++; continue;
+    }
     if (p.unit === unit) continue;
     if (p.defectIds.length) { r.linked++; continue; }
     if (p.removed) { r.removed++; continue; }         // exported and removed: its file can't be exported to a new folder
@@ -4018,6 +4100,7 @@ function openMenu() {
       <li><button id="m-miss"${miss ? ' class="alert"' : ''}><span>Defective conditions missing photos<span class="sub">${miss ? miss + ' condition' + (miss > 1 ? 's' : '') + ' marked 1 with no photo linked' : 'Every defective condition has a photo'}</span></span><span class="meta">›</span></button></li>
       <li><button id="m-cam" role="switch" aria-checked="${S.settings.camera === 'builtin'}"><span>Built-in camera<span class="sub" id="m-cam-sub">${camLine()}</span></span><span class="switch" aria-hidden="true"></span></button></li>
       <li><button id="m-lib"><span>Add photos &amp; videos from library<span class="sub">Import photos or videos you took with the Camera app into ${esc(S.project.state.unit || 'the current unit')}</span></span><span class="meta">›</span></button></li>
+      <li><button id="m-other"><span>Other photos<span class="sub">${(n => n ? n + ' · ' : '')(S.photos.filter(x => x.other).length)}Not for any unit (weather, receipts…): numbered, exported in Unsorted only</span></span><span class="meta">›</span></button></li>
       <li><button id="m-lists"><span>Edit lists<span class="sub">Add units, components and conditions · delete ones added on site</span></span><span class="meta">›</span></button></li>
       <li><button id="m-tpl"><span>Get the Excel template</span><span class="meta">›</span></button></li>
       <li><button id="m-rcv"><span>Load PC receipt<span class="sub">From the PC combine tool · lets the app clear confirmed photos automatically</span></span><span class="meta">›</span></button></li>
@@ -4027,6 +4110,7 @@ function openMenu() {
     mount(el, close) {
       $('#m-proj', el).onclick = () => { close(); openProjects(); };
       $('#m-lib', el).onclick = () => { close(); fromLibrary(); };
+      $('#m-other', el).onclick = () => { close(); otherSheet(); };
       $('#m-lists', el).onclick = () => { close(); editListsSheet(); };
       // a switch: the menu stays open and shows which camera is in use
       $('#m-cam', el).onclick = async () => {
@@ -4158,7 +4242,7 @@ function appModelParts() {
   const obs = [...S.obs.values()].map(o => ({ unit: o.unit, defectId: o.defectId, component: o.component, general: isGeneral(o.defectId),
     value: valueOf(o), ans: o.ans || '', notes: o.notes || '', photos: (o.photoIds || []).map(photoById).filter(Boolean).map(photoRef),
     inspector: o.inspector || '', updatedAt: o.updatedAt || 0 }));
-  const photos = S.photos.map(x => ({ name: x.name, path: photoPath(x), kind: x.kind || 'photo', origName: origNameOf(x), unit: x.unit, component: x.component,
+  const photos = S.photos.filter(x => !x.other).map(x => ({ name: x.name, path: photoPath(x), kind: x.kind || 'photo', origName: origNameOf(x), unit: x.unit, component: x.component,
     defectIds: x.defectIds || [], takenAt: x.takenAt, initials: x.initials || '', takenDuring: x.takenDuring || '', movedFrom: x.movedFrom || '', size: x.size || 0,
     shotAt: x.shotAt || null, geo: x.geo || null, device: x.device || '' }));
   const project = { number: p.number, name: p.name || '', units: p.units, components: p.components, defects: p.defects, roofBy: p.roofBy || 'unit', bldgComps: p.bldgComps || [], multiComps: p.multiComps || [], inst: p.inst || {} };
@@ -4197,7 +4281,7 @@ async function workbookBlob() {
 
 const COPY_LABEL = { r: 'sorted, renamed', o: 'unsorted, original names + renamed', b: 'sorted + unsorted' };
 const COPY_MULT = { r: 1, o: 2, b: 3 };
-function needsExport(ph, copies) { return copies === 'r' ? !ph.exp.r : copies === 'o' ? !ph.exp.o : (!ph.exp.r || !ph.exp.o); }
+function needsExport(ph, copies) { if (ph.other) return !ph.exp.o; return copies === 'r' ? !ph.exp.r : copies === 'o' ? !ph.exp.o : (!ph.exp.r || !ph.exp.o); }
 function openExport() {
   if (!S.project) return;
   const onPhone = S.photos.filter(hasBlob);
@@ -4228,7 +4312,7 @@ function openExport() {
         $('#x-photo-opts', el).hidden = opt.what === 'xls';
         const ps = pick(); const bytes = ps.reduce((s, p) => s + (p.size || 0), 0) * COPY_MULT[opt.copies];
         $('#x-sum', el).innerHTML = opt.what === 'xls' ? 'One Excel file.'
-          : `<b>${ps.length} photo${ps.length === 1 ? '' : 's'}</b> (${COPY_LABEL[opt.copies]}) · about ${mb(bytes)}${bytes > (S.settings.partMB || 2048) * 1048576 ? ` · split into ${Math.ceil(bytes / ((S.settings.partMB || 2048) * 1048576))}+ ZIPs of up to ${mb((S.settings.partMB || 2048) * 1048576)}` : ''}`;
+          : `<b>${ps.length} photo${ps.length === 1 ? '' : 's'}</b> (${COPY_LABEL[opt.copies]})${(k => k ? ` · ${k} of them other photos (always Unsorted only)` : '')(ps.filter(x => x.other).length)} · about ${mb(bytes)}${bytes > (S.settings.partMB || 2048) * 1048576 ? ` · split into ${Math.ceil(bytes / ((S.settings.partMB || 2048) * 1048576))}+ ZIPs of up to ${mb((S.settings.partMB || 2048) * 1048576)}` : ''}`;
         $('#x-go', el).disabled = opt.what === 'photos' && !ps.length;
       };
       draw();
@@ -4353,8 +4437,8 @@ async function exportRun({ photos, copies, withXls }) {
         // 1.13.1: the ZIP's checksum must match the stored file exactly, or iOS refuses the ZIP ("Bad message").
         // Only a checksum worked out from the stored copy itself (crcV) is trusted; anything else is worked out again here.
         if (ph.crc == null || ph.crcSize !== b.size || !ph.crcV) { const c = await crcOfBlob(b); noteCrc(ph, c, b.size); await savePhotoMeta(ph); }
-        if (copies !== 'o') { ph.zipPath = photoPath(ph); entries.push({ path: root + '/' + ph.zipPath, blob: b, crc: ph.crc, date: ph.takenAt }); }
-        if (copies !== 'r') {
+        if (copies !== 'o' && !ph.other) { ph.zipPath = photoPath(ph); entries.push({ path: root + '/' + ph.zipPath, blob: b, crc: ph.crc, date: ph.takenAt }); }
+        if (copies !== 'r' || ph.other) {   // 1.17.0: other photos always go in Unsorted, whichever copies are chosen
           entries.push({ path: root + '/Unsorted/Original names/' + origNameOf(ph), blob: b, crc: ph.crc, date: ph.takenAt });
           entries.push({ path: root + '/Unsorted/Renamed/' + ph.name, blob: b, crc: ph.crc, date: ph.takenAt });
         }
@@ -4363,9 +4447,12 @@ async function exportRun({ photos, copies, withXls }) {
     }
     // 1.9.2: a small index of where this export put each photo, so the PC Combine page can tidy up an older copy
     // left in another folder (for example a photo exported loose in the unit folder, then linked and exported again).
-    if (copies !== 'o') {
+    // 1.17.0: it also lists the other photos, so the PC can confirm them in the receipt (they're in Unsorted\Renamed)
+    const others = j.photos.filter(ph => ph.other);
+    if (copies !== 'o' || others.length) {
       const idx = { type: 'site-defects-photo-index', v: 1, inspector: S.settings.initials || '', exportedAt: now,
-        photos: j.photos.filter(ph => ph.zipPath).map(ph => ({ name: ph.name, path: ph.zipPath, size: ph.size || 0 })) };
+        photos: j.photos.filter(ph => ph.zipPath).map(ph => ({ name: ph.name, path: ph.zipPath, size: ph.size || 0 })),
+        other: others.map(ph => ({ name: ph.name, size: ph.size || 0 })) };
       const ib = new Blob([JSON.stringify(idx)], { type: 'application/json' });
       entries.push({ path: `${root}/Photo index/${safeName(S.settings.initials || 'XX')} ${stamp(now)}${j.total > 1 ? ' part ' + (j.idx + 1) : ''}.json`, blob: ib, crc: await crcOfBlob(ib), date: now });
     }
@@ -4442,6 +4529,7 @@ function shareStep(steps) {
         if (yes) {
           const now = Date.now();
           for (const ph of s.photos) {
+            if (ph.other) { ph.exp.r = ph.exp.o = now; ph.expPath = photoPath(ph); delete ph.zipPath; await savePhotoMeta(ph); continue; }   // 1.17.0: Unsorted is its only copy
             if (s.copies !== 'o') { ph.exp.r = now; ph.expPath = ph.zipPath || photoPath(ph); syncExport(ph); }   // linked/unlinked since the ZIP was made: export again
             delete ph.zipPath;
             if (s.copies !== 'r') ph.exp.o = now; await savePhotoMeta(ph);
