@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.17.0';
+const APP_VERSION = '1.17.2';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -87,6 +87,11 @@ async function activate(p) {
   for (const ph of S.photos) {
     if (ph.exp.r && !ph.expPath) { ph.expPath = componentPath(ph, p); syncExport(ph); savePhotoMeta(ph); }
   }
+  // 1.17.1: put right photos left in the wrong component's folder by 1.17.0 and earlier (see fitComponent).
+  // They're exported again into the right folder with the next export, and the Combine page removes the old copy.
+  const refiled = S.photos.filter(ph => fitComponent(ph));
+  for (const ph of refiled) savePhotoMeta(ph);
+  if (refiled.length) setTimeout(() => alertSheet('Photos moved to the right folder', `${refiled.length} photo${refiled.length > 1 ? 's were' : ' was'} filed under a component other than the condition${refiled.length > 1 ? 's they prove' : ' it proves'} (for example, a Fiber Cement photo in the Stucco folder). ${refiled.length > 1 ? 'They’ve' : 'It’s'} been moved into the right component's folder:\n\n${refiled.slice(0, 12).map(ph => `${ph.name}: ${ph.unit}, ${ph.takenDuring} → ${ph.component}`).join('\n')}${refiled.length > 12 ? `\n…and ${refiled.length - 12} more` : ''}\n\nNothing else changed: results, notes and links are the same. ${refiled.length > 1 ? 'They’ll' : 'It’ll'} be exported again with the next export, and the Combine page removes the old ${refiled.length > 1 ? 'copies' : 'copy'} on the PC.`), 1200);
   p.state = p.state || {};
   p.addedComps = p.addedComps || [];
   if (!p.units.some(u => u.label === p.state.unit)) p.state.unit = null;
@@ -1065,23 +1070,32 @@ async function checkStorage(force) {
   }
 }
 async function savePhotoMeta(p) { await put('photos', p); }
+// 1.17.1: a linked photo's folder follows the conditions it proves. If none of them is in the photo's component
+// (for example it was linked to a Stucco condition, then to a Fiber Cement one, then unlinked from Stucco),
+// it moves into the component of the first condition it proves. A photo linked to conditions in two components
+// stays in the folder it's already in. Until 1.17.0 the folder only changed when a photo with no links was linked,
+// so it could be left in the wrong component's folder.
+// Exceptions: unlinked photos and other photos keep their component (it's where they were taken), and a photo whose
+// full-size file was already exported and removed from the phone stays where it was exported (its file can't be
+// exported again), so the spreadsheet link keeps pointing at the real file.
+function fitComponent(photo) {
+  if (photo.removed || photo.other || !photo.defectIds || !photo.defectIds.length) return false;
+  const comps = photo.defectIds.map(id => { const d = condById(id); return d ? d.component : null; }).filter(Boolean);
+  if (!comps.length || comps.includes(photo.component)) return false;
+  photo.takenDuring = photo.takenDuring || photo.component;   // remembered for the Photo Log
+  photo.component = comps[0];                                 // exported into the component it proves
+  if (photo.exp) photo.exp.r = null;                          // the sorted copy's folder changed: export it again
+  return true;
+}
 async function linkPhoto(photo, defectId, setValue, skipPhotoSave) {
   const unit = photo.unit;
-  const d = condById(defectId);
-  // An unlinked photo linked to another component's condition moves into that component's folder —
-  // unless its full-size file was already exported and removed (Free up space): then it stays where it was
-  // exported, so the spreadsheet link keeps pointing at the real file.
-  if (d && !photo.defectIds.length && d.component !== photo.component && !photo.removed) {
-    photo.takenDuring = photo.takenDuring || photo.component;   // remembered for the Photo Log
-    photo.component = d.component;                              // exported into the component it proves
-    if (photo.exp) photo.exp.r = null;                          // the sorted copy's folder changed: export it again
-  }
   const o = await ensureObs(unit, defectId);
   if (!o.photoIds.includes(photo.id)) o.photoIds.push(photo.id);
   if (setValue) o.value = setValue;
   o.updatedAt = Date.now(); o.inspector = S.settings.initials;
   await put('obs', o);
   if (!photo.defectIds.includes(defectId)) photo.defectIds.push(defectId);
+  fitComponent(photo);
   syncExport(photo);
   await savePhotoMeta(photo);
 }
@@ -1089,6 +1103,7 @@ async function unlinkPhoto(photo, defectId) {
   const o = getObs(photo.unit, defectId);
   if (o) { o.photoIds = o.photoIds.filter(x => x !== photo.id); o.updatedAt = Date.now(); await put('obs', o); }
   photo.defectIds = photo.defectIds.filter(x => x !== defectId);
+  fitComponent(photo);   // 1.17.1: the conditions it still proves may all be in another component
   syncExport(photo);
   await savePhotoMeta(photo);
 }

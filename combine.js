@@ -500,7 +500,7 @@ async function otherFiles(projDir) {
   for (const [name] of others) { const f = await otherCopy(projDir, name); if (f && f.size) out.push({ rel: 'Unsorted/Renamed/' + name, name, size: f.size }); }
   return out;
 }
-async function tidyPhotos(projDir, sheets, files, R) {
+async function tidyPhotos(projDir, sheets, files, R, fixes) {
   others.clear();
   const latest = new Map();   // photo name -> { path, size, at }
   const note = (name, path, size, at) => { if (!name || !/^Photos\//.test(path || '')) return; const o = latest.get(name); if (!o || at > o.at) latest.set(name, { path, size: +size || 0, at: +at || 0 }); };
@@ -513,6 +513,7 @@ async function tidyPhotos(projDir, sheets, files, R) {
       for (const ph of d.other || []) { const o = others.get(ph.name); if (!o || +d.exportedAt > o.at) others.set(ph.name, { size: +ph.size || 0, at: +d.exportedAt || 0 }); }
     } } catch (_) {}
   }
+  for (const [name, fx] of fixes || []) { const L = latest.get(name); if (L && L.path === fx.from) L.path = fx.to; }
   const removed = new Set();
   // 1.17.0: "other photos" (not for any unit) are only in Unsorted\Renamed. One that was moved there from a unit after
   // being exported leaves its old sorted copy behind: that copy goes, once the Unsorted copy is here with the same size.
@@ -538,6 +539,93 @@ async function tidyPhotos(projDir, sheets, files, R) {
     }
   }
   return removed;
+}
+
+/* ---------------- step B4: every photo in its component's folder (1.17.2) ----------------
+   Up to app 1.17.0 a photo could be left in the wrong component's folder: linked to a Stucco condition, then to a
+   Fiber Cement one, then unlinked from Stucco, it stayed in Stucco although it only proves the Fiber Cement condition.
+   Each inspector's spreadsheet (from app 1.8.0) records, for every photo, the folder it was exported to and the
+   conditions it proves, so this works from the spreadsheets already in the project folder: no ZIPs and no new export.
+   A photo is moved when none of the conditions it proves is in the component of its folder; it goes to the component
+   of the first one (and its window or door folder), as the app does from 1.17.1. A photo proving conditions in two
+   components stays put. The paths are corrected in the combined spreadsheet, so its links open the moved photo.
+   Safe like the rest: the photo is copied, its size checked, and only then is the old copy removed; nothing that
+   isn't the same photo is ever replaced. It's done on every run (it only touches the photos that need it), so
+   spreadsheets from phones still on 1.17.0 are corrected too. */
+const GENERAL_ID = '_general';
+function folderNameC(x) {
+  let n = safeName(x).replace(/[\u0000-\u001f\u007f]/g, '');
+  if (n.length > 40) n = n.slice(0, 40);
+  n = n.replace(/[. ]+$/, '');
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(n)) n = '_' + n;
+  return n || 'Unnamed';
+}
+async function fixFiling(projDir, root, sheets, files, known, R) {
+  const fixes = new Map();   // photo name -> { from, to }
+  const usable = sheets.filter(s => s.data);
+  if (!usable.length) return fixes;
+  // conditions -> component, from every spreadsheet (conditions added on site are in their inspector's sheet)
+  const compOfDefect = new Map();
+  for (const s of usable) for (const d of s.data.project.defects || []) if (d && d.id && !compOfDefect.has(d.id)) compOfDefect.set(d.id, d.component);
+  const compOf = id => { const { base } = splitCid(id); if (String(base).startsWith(GENERAL_ID)) return String(base).split('::')[1] || null; return compOfDefect.get(base) || null; };
+  // the newest spreadsheet record of each photo
+  const rec = new Map();   // name -> { ph, at, inst }
+  for (const s of usable) for (const ph of s.data.photos || []) {
+    const o = rec.get(ph.name); if (!o || s.data.exportedAt > o.at) rec.set(ph.name, { ph, at: s.data.exportedAt || 0, inst: s.data.project.inst || {} });
+  }
+  // a photo-only export newer than the spreadsheet may have put the photo somewhere else since: then leave it
+  const idxPath = new Map();
+  let idxDir = null; try { idxDir = await projDir.getDirectoryHandle('Photo index'); } catch (_) {}
+  if (idxDir) for await (const [name, h] of idxDir.entries()) {
+    if (h.kind !== 'file' || !/\.json$/i.test(name)) continue;
+    try { const d = JSON.parse(await (await h.getFile()).text()); if (d && d.type === 'site-defects-photo-index') for (const ph of d.photos || []) { const o = idxPath.get(ph.name); if (!o || +d.exportedAt > o.at) idxPath.set(ph.name, { path: ph.path, at: +d.exportedAt || 0 }); } } catch (_) {}
+  }
+  for (const [name, { ph, at, inst }] of rec) {
+    if (!ph.path || !/^Photos\//.test(ph.path) || !(ph.defectIds || []).length) continue;
+    const ix = idxPath.get(name); if (ix && ix.at > at && ix.path !== ph.path) continue;
+    const seg = ph.path.split('/'), ci = seg[1] === 'Buildings' ? 3 : 2;
+    if (seg.length < ci + 2) continue;
+    const ids = ph.defectIds.filter(id => compOf(id));
+    const comps = ids.map(compOf);
+    if (!comps.length || comps.some(c => folderNameC(c) === seg[ci])) continue;
+    const comp = comps[0], n = splitCid(ids[0]).n;
+    let item = [];
+    if (n) { const it = (inst[ph.unit + '|' + comp] || []).find(x => x.n === n); item = [folderNameC(it ? it.label : `${comp} ${n}`)]; }
+    fixes.set(name, { from: ph.path, to: [...seg.slice(0, ci), folderNameC(comp), ...item, name].join('/'), comp });
+  }
+  if (!fixes.size) return fixes;
+  const before = R.sorted.length, before0 = R.sortedBefore;
+  const byRel = new Map(files.map(f => [f.rel, f]));
+  const dirOf = async parts => { let d = projDir; for (const x of parts) d = await withConn(() => d.getDirectoryHandle(x, { create: true }), 'folder ' + parts.join('/')); return d; };
+  for (const [name, fx] of fixes) {
+    const src = byRel.get(fx.from), dst = byRel.get(fx.to), where = fx.to.replace(/\/[^/]+$/, '').replace(/\//g, '\\');
+    try {
+      if (dst && dst.size) {
+        if (!src) { R.sortedBefore++; continue; }                     // moved by an earlier run: only the links need correcting
+        if (src.size !== dst.size) { R.sortNotes.push(`${fx.from}: a different file with the same name is already in ${where}; both were left.`); continue; }
+        await withConn(() => src.dir.removeEntry(name), src.rel); files.splice(files.indexOf(src), 1);
+        R.sorted.push(`${name}  →  ${where}`); log(`    ${name}: ${fx.from.replace(/\/[^/]+$/, '').replace(/\//g, '\\')} → ${where}`);
+        continue;
+      }
+      if (!src || !src.size) { R.sortNotes.push(`${name} isn't in the project folder yet (its ZIP may not have been combined), so it couldn't be moved to ${where}. It will be on a later run.`); fixes.delete(name); continue; }
+      const parts = fx.to.split('/'), dir = await dirOf(parts.slice(0, -1));
+      const blob = await withConn(async () => (await (await src.dir.getFileHandle(name)).getFile()), src.rel);
+      await withConn(() => writeBlob(dir, name, blob), fx.to);   // checks the size of the copy
+      await withConn(() => src.dir.removeEntry(name), src.rel);
+      const i = files.indexOf(src); files[i] = { dir, rel: fx.to, name, size: blob.size };
+      known.set(root + '/' + fx.to, blob.size);
+      R.sorted.push(`${name}  →  ${where}`); log(`    ${name}: ${fx.from.replace(/\/[^/]+$/, '').replace(/\//g, '\\')} → ${where}`);
+    } catch (e) { R.sortNotes.push(`${name} couldn't be moved to ${where} (${e.message}). It's left where it was; click Combine again to retry.`); fixes.delete(name); }
+  }
+  files.sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
+  const now = R.sorted.length - before, earlier = R.sortedBefore - before0;
+  if (now || earlier) log(`  Sort check: ${now ? `moved ${now} photo${now > 1 ? 's' : ''} (listed above) into the folder of the component ${now > 1 ? 'they prove' : 'it proves'}` : ''}${now && earlier ? '; ' : ''}${earlier ? `${earlier} moved by an earlier run` : ''}. The combined spreadsheet links to them there.`, 'ok');
+  // the combined spreadsheet links to the photos where they are now
+  for (const s of usable) {
+    for (const ph of s.data.photos || []) { const fx = fixes.get(ph.name); if (fx && ph.path === fx.from) { ph.path = fx.to; ph.component = fx.comp; } }
+    for (const o of s.data.obs || []) for (const ph of o.photos || []) { const fx = fixes.get(ph.name); if (fx && ph.path === fx.from) ph.path = fx.to; }
+  }
+  return fixes;
 }
 
 /* ---------------- step C: the combined spreadsheet ---------------- */
@@ -651,7 +739,7 @@ async function run() {
   if (C.running) return;
   C.running = true; C.paused = false; C.t0 = Date.now(); showButtons();
   $('#log').innerHTML = ''; progress(0); detail('');
-  const R = { roots: new Set(), added: 0, same: 0, filled: 0, turned: 0, olderTurn: 0, conflicts: [], failed: [], sheetNotes: [], removedSheets: 0 };
+  const R = { sorted: [], sortedBefore: 0, sortNotes: [], roots: new Set(), added: 0, same: 0, filled: 0, turned: 0, olderTurn: 0, conflicts: [], failed: [], sheetNotes: [], removedSheets: 0 };
   const known = new Map();      // "<project folder>/Photos/…/name" -> size, checked or written in this run
   let finishedOk = false;
   try {
@@ -674,7 +762,8 @@ async function run() {
       const sheets = await withConn(() => newestSheets(projDir, R), 'the spreadsheets');
       P.total = (await previousReceiptCount(projDir, root)) + R.added;
       const files = await scanPhotos(projDir, root, known);
-      const removed = await tidyPhotos(projDir, sheets, files, R);
+      const fixes = await fixFiling(projDir, root, sheets, files, known, R);
+      const removed = await tidyPhotos(projDir, sheets, files, R, fixes);
       if (removed.size) log(`  Removed ${removed.size} old cop${removed.size === 1 ? 'y' : 'ies'} of photos that changed folder, so each photo is in one folder.`);
       phase({ step: `Step ${steps} of ${steps}: building the combined spreadsheet`, label: root + ' (usually a minute or two)', kind: 'files' });
       await sleep(50);   // let the page show the step before the work starts
@@ -711,6 +800,8 @@ async function run() {
     if (R.filled) log(`${R.filled} empty file(s) left by an earlier copy that was cut off were filled in.`, 'ok');
     if (R.turned) log(`${R.turned} photo(s) turned in the app replaced their earlier copy.`, 'ok');
     if (R.olderTurn) log(`${R.olderTurn} older cop${R.olderTurn === 1 ? 'y' : 'ies'} of photos since turned in the app were skipped (the newer copy is already there).`, 'ok');
+    if (R.sorted.length) log(`${R.sorted.length} photo(s) filed under the wrong component were moved into the folder of the component they prove (see above).`, 'ok');
+    if (R.sortNotes.length) { log('Sort check:', 'warn'); R.sortNotes.forEach(c => log('  ' + c, 'warn')); }
     if (R.conflicts.length) { log(`${R.conflicts.length} file(s) had the same name as a different file already there. Both were kept:`, 'warn'); R.conflicts.forEach(c => log('  ' + c, 'warn')); }
     if (R.sheetNotes.length) { log('Spreadsheets (photos and the receipt are not affected):', 'warn'); R.sheetNotes.forEach(c => log('  ' + c, 'warn')); }
     if (R.failed.length) { log(`${R.failed.length} file(s) could not be unpacked. They are NOT in the receipt, so the phones keep them:`, 'err'); R.failed.forEach(c => log('  ' + c, 'err')); }
