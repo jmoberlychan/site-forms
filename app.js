@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.3';
+const APP_VERSION = '1.18.4';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -1122,7 +1122,7 @@ async function deletePhoto(photo) {
    resolution (a re-drawn photo would lose quality and, on the iPhone, be cut down to 16 MP). Photos apps, Windows,
    Word and Excel all show the photo turned. The thumbnail is turned to match.
    A turned photo is exported again. Its file gets 2 bytes bigger each time it's turned, and its EXIF "changed" time is
-   set, so the receipt can never confirm an older copy, and the PC Combine page replaces the older copy on the PC
+   set, so a check of an older ZIP can never confirm it, and the PC Combine page replaces the older copy on the PC
    (keeping whichever was changed last) instead of keeping both. Videos can't be turned, and nor can a photo that has
    already been removed from the phone (only its thumbnail is left; turn the copy on the PC). */
 const ORIENT = { 1: [0, 0], 2: [1, 0], 3: [0, 180], 4: [1, 180], 5: [1, 270], 6: [0, 90], 7: [1, 90], 8: [0, 270] };   // [mirrored, degrees clockwise]
@@ -2518,14 +2518,22 @@ window.addEventListener('resize', () => fitViewfinder());
 
 /* ================= Sheets (modal bottom panels) ================= */
 let sheetStack = 0;
+// 1.18.4: "Done" goes back one page: a panel opened from another panel (for example Settings from the Menu) reopens it.
+// Set NEXT_BACK to the opener just before opening the next panel. The opener, when reopened, keeps its own way back
+// (Settings → Done → Menu → Done → main page), however many steps deep.
+let NEXT_BACK = null, CUR_BACK = null;   // CUR_BACK: the way back from the panel closed last (the one being left)
+const backTo = (back, itsBack) => itsBack ? () => { NEXT_BACK = { fn: itsBack, t: Date.now() }; back(); } : back;
+const via = (back, fn) => (...a) => { NEXT_BACK = { fn: backTo(back, CUR_BACK), t: Date.now() }; return fn(...a); };
 function openSheet({ title, body, foot, mount, onClose, modal }) {
+  // (only for a panel opened within a few seconds: an opener that ends up showing no panel leaves nothing behind)
+  const back = NEXT_BACK && Date.now() - NEXT_BACK.t < 5000 ? NEXT_BACK.fn : null; NEXT_BACK = null;
   const scrim = document.createElement('div'); scrim.className = 'scrim';
   scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <div class="sheet-head"><h2>${esc(title)}</h2><button class="close" data-close>Done</button></div>
     <div class="sheet-body">${body || ''}</div>${foot ? `<div class="sheet-foot">${foot}</div>` : ''}</div>`;
   $('#sheet-root').appendChild(scrim); sheetStack++;
   document.documentElement.classList.add('sheet-open');   // 1.11.1: the page behind can't scroll while a panel is open
-  const close = () => { if (!scrim.isConnected) return; scrim.remove(); sheetStack--; if (sheetStack <= 0) { sheetStack = 0; document.documentElement.classList.remove('sheet-open'); } onClose && onClose(); };
+  const close = () => { if (!scrim.isConnected) return; CUR_BACK = back; scrim.remove(); sheetStack--; if (sheetStack <= 0) { sheetStack = 0; document.documentElement.classList.remove('sheet-open'); } onClose && onClose(); };
   // a drag that starts on the dimmed background, or on a part of the panel that doesn't scroll, mustn't move the page
   scrim.addEventListener('touchmove', e => {
     if (e.touches.length > 1) return;
@@ -2537,7 +2545,10 @@ function openSheet({ title, body, foot, mount, onClose, modal }) {
     if (e.cancelable) e.preventDefault();
   }, { passive: false });
   // modal panels ignore taps outside them (they close only with their own buttons)
-  scrim.addEventListener('click', e => { if ((e.target === scrim && !modal) || e.target.closest('[data-close]')) close(); });
+  scrim.addEventListener('click', e => {
+    if (e.target.closest('.sheet-head .close')) { close(); if (back) back(); return; }
+    if ((e.target === scrim && !modal) || e.target.closest('[data-close]')) close();
+  });
   mount && mount(scrim, close);
   hydrateThumbs(scrim);
   return { el: scrim, close };
@@ -3193,7 +3204,7 @@ function openTray() {
    Photos that belong to the project but not to any unit or component: a screenshot of the weather, a lunch receipt.
    They get the next photo number and the usual name, and their details are written in like any photo. They're only
    ever exported in Unsorted (Original names + Renamed), whichever copies are chosen, and never appear in the
-   spreadsheet or the sorted Photos folders. The PC receipt confirms them in Unsorted\Renamed, so they're cleared
+   spreadsheet or the sorted Photos folders. Check exports confirms them in Unsorted\Renamed, so they're cleared
    from the phone like any other photo. Unlinked photos can be moved here (Unlinked → Move), and back to a unit. */
 function addOtherPhotos(library) {
   if (!S.project) return;
@@ -3370,40 +3381,10 @@ function showMissNav(i, n) {
 }
 function hideMissNav() { const b = document.getElementById('miss-nav'); if (b) b.remove(); missKey = null; }
 
-/* ================= PC receipt + automatic clean-up ================= */
-// The PC combine tool lists every photo it actually unpacked (path + size). A photo counts as confirmed only if the
-// receipt has it at its CURRENT sorted folder and size, so a photo moved after export is never treated as safe.
+/* ================= Automatic clean-up (1.18.4) =================
+   A photo can be removed from the phone once Check exports (Export screen) has found it intact in a saved ZIP. */
 const projRoot = p => `${safeName(p.number)} Inspection`;
-const isConfirmed = p => !!(p.rcv && p.rcv.path === photoPath(p) && p.rcv.size === p.size);
-function loadReceipt() {
-  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json,text/plain';
-  inp.onchange = async () => {
-    const f = inp.files && inp.files[0]; if (!f) return;
-    let r;
-    try { r = JSON.parse(await f.text()); } catch (_) { alertSheet('Not a receipt', 'That file isn’t a receipt from the PC combine tool.'); return; }
-    if (!r || r.type !== 'site-defects-receipt' || !Array.isArray(r.files)) { alertSheet('Not a receipt', 'That file isn’t a receipt from the PC combine tool.'); return; }
-    const projs = S.projects.filter(p => projRoot(p).toLowerCase() === String(r.root || '').toLowerCase());
-    if (!projs.length) { alertSheet('Different project', `This receipt is for “${r.root}”, which isn’t on this phone.`); return; }
-    busy('Checking receipt…');
-    const have = new Map(r.files.map(x => [String(x.p), +x.s]));
-    const at = Date.now(); let yes = 0, notYet = 0;
-    const d = await db(); const t = d.transaction('photos', 'readwrite');
-    for (const pr of projs) {
-      const live = pr.id === (S.project && S.project.id) ? S.photos : await byProject('photos', pr.id);
-      for (const ph of live) {
-        if (ph.removed) continue;
-        const path = photoPath(ph, pr);
-        if (have.get(path) === ph.size) { if (!isConfirmed(ph)) { ph.rcv = { path, size: ph.size, at, made: r.created || '' }; t.objectStore('photos').put(ph); } yes++; }
-        else notYet++;
-      }
-    }
-    await txDone(t); busy(null);
-    const cleaned = await autoClean(true);
-    alertSheet('Receipt loaded', `${projs[0].number}: the PC has ${yes} of this phone’s photos.${notYet ? `\n\n${notYet} photo${notYet > 1 ? 's on this phone are' : ' on this phone is'} not in the receipt yet (not exported, not combined yet, exported Unsorted only, or moved since). ${notYet > 1 ? 'They' : 'It'} will be kept.` : ''}${cleaned.n ? `\n\nRemoved ${cleaned.n} confirmed photo${cleaned.n > 1 ? 's' : ''} (${mb(cleaned.bytes)}) older than your keep setting. Thumbnails, results and links stay.` : `\n\nConfirmed photos are removed automatically once they’re older than your keep setting (Settings).`}`);
-    render();
-  };
-  inp.click();
-}
+const isConfirmed = p => zipChecked(p);
 async function autoClean(quiet) {
   const keep = S.settings.keepDays ?? 3; if (!keep) return { n: 0, bytes: 0 };
   await refreshStorage();
@@ -3415,7 +3396,7 @@ async function autoClean(quiet) {
   const d = await db(); const t = d.transaction(['photos', 'blobs'], 'readwrite'); const now = Date.now(); let bytes = 0;
   for (const p of go) { p.expPath = photoPath(p); p.removed = now; p.autoRemoved = true; t.objectStore('photos').put(p); t.objectStore('blobs').delete(p.id); bytes += p.size || 0; }
   await txDone(t);
-  if (!quiet) { toast(`Cleared ${go.length} photo${go.length > 1 ? 's' : ''} the PC has confirmed (${mb(bytes)})`); render(); }
+  if (!quiet) { toast(`Cleared ${go.length} checked photo${go.length > 1 ? 's' : ''} (${mb(bytes)})`); render(); }
   refreshStorage();
   return { n: go.length, bytes };
 }
@@ -3651,7 +3632,7 @@ async function viewPhoto(id) {
   const vg = here ? itemCid(generalId(comp), curItem()) : isMulti(comp) ? null : generalId(comp);
   const draw = el => {
     $('.sheet-body', el).innerHTML = `${isVideo(p) && url ? `<video class="viewer-img" src="${url}" controls playsinline preload="metadata"></video>` : `<div class="viewer-wrap"><img class="viewer-img zoomable" src="${url || tsrc}" alt="" draggable="false"></div><p class="note viewer-hint">Pinch or double-tap the photo to zoom.</p>`}
-      ${url ? '' : `<p class="note">The full-size file was exported and removed from this phone to free space${p.rcv ? ` (the PC confirmed it has it${p.rcv.made ? ', ' + esc(String(p.rcv.made).slice(0, 10)) : ''})` : ''}. This is the thumbnail.</p>`}
+      ${url ? '' : `<p class="note">The full-size file was exported and removed from this phone to free space${p.chk ? ` (checked in a saved ZIP on ${new Date(p.chk.t).toLocaleDateString()})` : ''}. This is the thumbnail.</p>`}
       ${canTurn(p) ? '<div class="turn-row"><button class="mini" data-vturn="-90">⟲ Turn left</button><button class="mini" data-vturn="90">⟳ Turn right</button></div>' : ''}
       <div class="fname">${esc(p.name)}</div>
       <div class="path">Original: ${esc(origNameOf(p))}</div>
@@ -4120,24 +4101,22 @@ function openMenu() {
       <li><button id="m-other"><span>Other photos<span class="sub">${(n => n ? n + ' · ' : '')(S.photos.filter(x => x.other).length)}Not for any unit (weather, receipts…): numbered, exported in Unsorted only</span></span><span class="meta">›</span></button></li>
       <li><button id="m-lists"><span>Edit lists<span class="sub">Add units, components and conditions · delete ones added on site</span></span><span class="meta">›</span></button></li>
       <li><button id="m-tpl"><span>Get the Excel template</span><span class="meta">›</span></button></li>
-      <li><button id="m-rcv"><span>Load PC receipt<span class="sub">From the PC combine tool · lets the app clear confirmed photos automatically</span></span><span class="meta">›</span></button></li>
       <li><button id="m-export"><span>Export spreadsheet &amp; photos</span><span class="meta">›</span></button></li>
       <li><button id="m-set"><span>Settings &amp; storage<span class="sub">Initials ${esc(S.settings.initials)} · photo size · free up space</span></span><span class="meta">›</span></button></li>
     </ul><p class="note" style="margin-top:14px">Version ${APP_VERSION}${pageVersion() && pageVersion() !== APP_VERSION ? ` <b class="warn">(page ${esc(pageVersion())} — files out of step: re-upload all app files)</b>` : ''}. Data is stored only on this phone. Export regularly as a backup.</p>`,
     mount(el, close) {
-      $('#m-proj', el).onclick = () => { close(); openProjects(); };
+      $('#m-proj', el).onclick = () => { close(); via(openMenu, openProjects)(); };
       $('#m-lib', el).onclick = () => { close(); fromLibrary(); };
-      $('#m-other', el).onclick = () => { close(); otherSheet(); };
-      $('#m-lists', el).onclick = () => { close(); editListsSheet(); };
+      $('#m-other', el).onclick = () => { close(); via(openMenu, otherSheet)(); };
+      $('#m-lists', el).onclick = () => { close(); via(openMenu, editListsSheet)(); };
       // a switch: the menu stays open and shows which camera is in use
       if ($('#m-cam', el)) $('#m-cam', el).onclick = async () => {
         S.settings.camera = S.settings.camera === 'builtin' ? 'native' : 'builtin'; await saveSettings();
         $('#m-cam', el).setAttribute('aria-checked', S.settings.camera === 'builtin'); $('#m-cam-sub', el).textContent = camLine();
       };
-      $('#m-export', el).onclick = () => { close(); openExport(); };
-      $('#m-miss', el).onclick = () => { close(); missingSheet(); };
-      $('#m-rcv', el).onclick = () => { close(); loadReceipt(); };
-      $('#m-set', el).onclick = () => { close(); openSettings(); };
+      $('#m-export', el).onclick = () => { close(); via(openMenu, openExport)(); };
+      $('#m-miss', el).onclick = () => { close(); via(openMenu, missingSheet)(); };
+      $('#m-set', el).onclick = () => { close(); via(openMenu, openSettings)(); };
       $('#m-tpl', el).onclick = () => { close(); downloadTemplate(); };
     }
   });
@@ -4207,12 +4186,11 @@ async function openSettings() {
       <p class="note">${esc(est || 'Storage estimate not available')}<br>${persisted ? 'Storage is protected from automatic clean-up.' : 'Keep exporting regularly — iOS may clear app storage if the phone runs critically low on space.'}</p>
       <div class="kv"><span>Photos on this phone</span><span>${onPhone.length}</span><span>Not yet exported</span><span>${notExp}</span><span>Exported, still on phone</span><span>${freeable.length} (${mb(freeMB)})</span><span>Already removed</span><span>${S.photos.length - onPhone.length}</span></div>
       <div class="section-h">Automatic clean-up</div>
-      <p class="note">Full-size photos are removed from this phone only after the <b>PC combine tool</b> has confirmed it has them (its receipt is loaded with <b>Menu → Load PC receipt</b>). Thumbnails, results, notes and links stay. Nothing unconfirmed is ever removed.</p>
-      <div class="field"><label for="s-keep">Keep confirmed photos on the phone for</label><select id="s-keep">
+      <p class="note">Full-size photos are removed from this phone only after <b>Check exports</b> (on the Export screen) has found them intact in a saved ZIP. Thumbnails, results, notes and links stay. Nothing unchecked is ever removed.</p>
+      <div class="field"><label for="s-keep">Keep checked photos on the phone for</label><select id="s-keep">
         <option value="1">Today only</option><option value="3">3 days</option><option value="7">7 days</option><option value="14">14 days</option><option value="0">Never remove automatically</option></select>
-        <span class="hint">If storage is over 80% full, confirmed photos older than today are removed sooner.</span></div>
-      <div class="kv"><span>Confirmed by the PC, still on phone</span><span>${confirmedOn}</span></div>
-      <button class="btn ghost" id="s-rcv" style="width:100%">Load PC receipt</button>
+        <span class="hint">If storage is over 80% full, checked photos older than today are removed sooner.</span></div>
+      <div class="kv"><span>Checked in saved ZIPs, still on phone</span><span>${confirmedOn}</span></div>
       <div class="section-h">Manual</div>
       <button class="btn ghost" id="s-free" style="width:100%" ${freeable.length ? '' : 'disabled'}>Free up space — remove ${freeable.length} exported photos</button>
       <p class="note">Removes the full-size photos you’ve already exported from this phone, whether or not the PC has confirmed them. Thumbnails, results, notes and photo links stay, so the spreadsheet is unchanged.</p>`,
@@ -4235,8 +4213,7 @@ async function openSettings() {
       if ($('#s-vq', el)) $('#s-vq', el).value = S.settings.vidQ || '1080';
       $('#s-part', el).value = String(S.settings.partMB || 2048);
       $('#s-keep', el).value = String(S.settings.keepDays ?? 3);
-      $('#s-rcv', el).onclick = () => { close(); loadReceipt(); };
-      $('#s-test', el).onclick = () => { close(); openTestMode(); };
+      $('#s-test', el).onclick = () => { close(); via(openSettings, openTestMode)(); };
       $('#s-save', el).onclick = async () => {
         const v = $('#s-ini', el).value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
         if (!v) { toast('Initials can’t be empty'); return; }
@@ -4427,8 +4404,9 @@ async function runCheck(files, full) {
     }
     // bad copies of photos that turned up fine in another ZIP don't matter
     const badNow = bad.filter(b => !found.has(b.ph.id) && !zipChecked(b.ph));
+    const cleaned = await autoClean(true);
     busy(null);
-    checkResult({ files: files.length, other, notes, newly, nPh, bad: badNow, full });
+    checkResult({ files: files.length, other, notes, newly, nPh, bad: badNow, full, cleaned });
   } catch (e) { busy(null); alertSheet('Couldn’t check the ZIPs', String(e.message || e)); }
 }
 function checkResult(r) {
@@ -4449,8 +4427,10 @@ function checkResult(r) {
       ${ne.length ? `<tr><td></td><td colspan="3" class="warn">Not exported yet: ${esc(d.ini)} ${ranges(ne)}</td></tr>` : ''}
       ${lost.length ? `<tr><td></td><td colspan="3" class="warn">Exported, but not in the ZIPs checked: ${esc(d.ini)} ${ranges(lost)}</td></tr>` : ''}`;
   }).join('');
+  NEXT_BACK = { fn: CUR_BACK || openExport, t: Date.now() };   // takes the place of Check exports: Done goes where its Done went
   openSheet({ title: ok === tot ? `✓ All ${tot} photos checked` : `${ok} of ${tot} photos checked`, foot: '<button class="btn" data-close>OK</button>', body: `
     <p class="note" style="margin-top:0">${r.files} ZIP${r.files === 1 ? '' : 's'} read${r.full ? ', every photo read back' : ''} · ${r.newly} photo${r.newly === 1 ? '' : 's'} newly confirmed${r.other ? ` · ${r.other} ZIP${r.other === 1 ? ' was' : 's were'} for another project` : ''}.</p>
+    <p class="note">${r.cleaned && r.cleaned.n ? `Cleared ${r.cleaned.n} checked photo${r.cleaned.n > 1 ? 's' : ''} (${mb(r.cleaned.bytes)}) older than your keep setting from this phone. Thumbnails, results and links stay.` : (S.settings.keepDays ?? 3) ? 'Checked photos are cleared from this phone automatically once they’re older than your keep setting (Settings & storage).' : 'Automatic clean-up is off (Settings & storage).'}</p>
     <table class="daycount" style="width:100%;border-collapse:collapse;font-size:13px">${rows}</table>
     ${r.bad.length ? `<p class="warn" style="margin-top:10px"><b>${r.bad.length} photo${r.bad.length === 1 ? ' in the ZIPs doesn’t' : 's in the ZIPs don’t'} match:</b><br>${r.bad.slice(0, 12).map(b => `${esc(b.ph.name)}: ${esc(b.why)}`).join('<br>')}${r.bad.length > 12 ? '<br>…' : ''}<br>${r.bad.length === 1 ? 'It goes' : 'They go'} out again with the next export.</p>` : ''}
     ${r.notes.length ? `<p class="warn" style="margin-top:10px"><b>Couldn’t read:</b><br>${r.notes.map(esc).join('<br>')}</p>` : ''}
@@ -4495,7 +4475,7 @@ function openExport() {
       el.addEventListener('click', async e => {
         const b = e.target.closest('[data-seg]'); if (b) { opt[b.dataset.seg] = b.dataset.v; draw(); return; }
         if (e.target.closest('#x-missing')) { close(); missingSheet(); return; }
-        if (e.target.closest('#x-check')) { close(); checkExports(); return; }
+        if (e.target.closest('#x-check')) { close(); via(openExport, checkExports)(); return; }
         if (e.target.id === 'x-go') {
           S.settings.exportOpt = { ...opt }; await saveSettings();
           const ps = pick();
@@ -4624,7 +4604,7 @@ async function exportRun({ photos, copies, withXls }) {
     }
     // 1.9.2: a small index of where this export put each photo, so the PC Combine page can tidy up an older copy
     // left in another folder (for example a photo exported loose in the unit folder, then linked and exported again).
-    // 1.17.0: it also lists the other photos, so the PC can confirm them in the receipt (they're in Unsorted\Renamed)
+    // 1.17.0: it also lists the other photos (they're in Unsorted\Renamed), for the Combine page's photo check
     const others = j.photos.filter(ph => ph.other);
     if (copies !== 'o' || others.length) {
       const idx = { type: 'site-defects-photo-index', v: 1, inspector: S.settings.initials || '', exportedAt: now,
@@ -4802,7 +4782,7 @@ async function loadDemo() {
      records it as that phone's inspector: results, typed answers, windows and doors, notes, and photos made up on the
      spot. Photos go through the normal steps: numbered and renamed, details and location written in, linked.
    - Test phones cover overlapping components and disagree now and then, so combining has real conflicts to show.
-   - Everything else is real: Export, Did it save?, the Combine page, receipts, clean-up. */
+   - Everything else is real: Export, Did it save?, Check exports, the Combine page, clean-up. */
 const TEST_NUMBER = '999999.00-TEST';
 const TEST_SITE = { lat: 36.0395, lon: -114.9817 };   // a made-up site (Henderson, NV)
 function testBandHTML() {
@@ -4825,18 +4805,18 @@ async function openTestMode() {
     body: `${TEST_PHONE ? `<p>You’re on <b>test phone ${TEST_PHONE}</b> (inspector <b>${esc(S.settings.initials)}</b>). Everything here is test data, kept apart from your real projects and photos.</p>
         <button class="btn" id="tm-gen" style="width:100%">Fill with test data…</button>
         <button class="btn ghost" id="tm-real" style="width:100%;margin-top:8px">Back to the real phone</button>`
-      : `<p>Test mode lets you try the whole process (taking photos, exporting, combining on the PC, loading the receipt) with lots of made-up data. Your real projects and photos aren’t touched.</p>`}
+      : `<p>Test mode lets you try the whole process (taking photos, exporting, checking the exports, combining on the PC) with lots of made-up data. Your real projects and photos aren’t touched.</p>`}
       <div class="section-h">Test phones</div>
       <p class="note">Each test phone is a separate “inspector” with its own data (phone A is inspector TA, B is TB, and so on). To test combining several inspectors, fill two or three test phones, export each one, and combine all the ZIPs on the PC.</p>
       <div class="tp-grid">${['A', 'B', 'C', 'D', 'E', 'F'].map(btn).join('')}</div>
       ${TEST_PHONE ? `<div class="section-h">Start over</div><button class="btn red" id="tm-del" style="width:100%">Delete test phone ${TEST_PHONE}</button>
         <p class="note">Deletes everything on test phone ${TEST_PHONE} and goes back to the real phone. ZIPs already saved to Files aren’t affected.</p>` : ''}
       <div class="section-h">How to test</div>
-      <ol class="note tm-steps"><li>Open a test phone and tap <b>Fill with test data</b>.</li><li><b>Export</b> as usual and save the ZIPs to Files.</li><li>Repeat on another test phone or two (same numbers of units).</li><li>Move the ZIPs to the PC and run the <b>Combine</b> page.</li><li>Load the receipt on each test phone (<b>Menu → Load PC receipt</b>).</li><li>Fill again (for example as “Yesterday” or with changed results) and export and combine again, to test later batches.</li></ol>`,
+      <ol class="note tm-steps"><li>Open a test phone and tap <b>Fill with test data</b>.</li><li><b>Export</b> as usual and save the ZIPs to Files.</li><li>Repeat on another test phone or two (same numbers of units).</li><li>Run <b>Check exports</b> on each test phone (Export screen).</li><li>Move the ZIPs to the PC and run the <b>Combine</b> page.</li><li>Fill again (for example as “Yesterday” or with changed results) and export and combine again, to test later batches.</li></ol>`,
     foot: '<button class="btn ghost" data-close>Close</button>',
     mount(el, close) {
       el.querySelectorAll('[data-tp]').forEach(b => b.onclick = () => switchTestPhone(b.dataset.tp));
-      const g = $('#tm-gen', el); if (g) g.onclick = () => { close(); testGenSheet(); };
+      const g = $('#tm-gen', el); if (g) g.onclick = () => { close(); via(openTestMode, testGenSheet)(); };
       const r = $('#tm-real', el); if (r) r.onclick = () => switchTestPhone('');
       const d = $('#tm-del', el); if (d) d.onclick = async () => {
         if (!await confirmSheet(`Delete test phone ${TEST_PHONE}?`, `Everything on test phone ${TEST_PHONE} (test projects, results and photos) is deleted. Your real projects aren’t affected.`, 'Delete', true)) return;
@@ -5170,7 +5150,7 @@ function openIconPicker() {
 if (!isStandalone()) applyHomeIcon(chosenIcon());
 showBrowserBanner();
 
-// Photos 2+ days old that no PC receipt has confirmed yet: remind once a day, so they're sent before the phone fills up.
+// Photos 2+ days old that Check exports hasn't confirmed yet: remind once a day, so they're exported before the phone fills up.
 async function unconfirmedReminder() {
   const today = dateKey(Date.now());
   if (S.settings.unconfWarnDay === today) return;
@@ -5181,6 +5161,6 @@ async function unconfirmedReminder() {
   S.settings.unconfWarnDay = today; await saveSettings();
   const bytes = old.reduce((s, p) => s + (p.size || 0), 0);
   const first = new Date(Math.min(...old.map(p => p.takenAt)));
-  alertSheet('Photos waiting for the PC', `${old.length} photo${old.length > 1 ? 's' : ''} (${mb(bytes)}), the oldest from ${first.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${old.length > 1 ? 'haven’t' : 'hasn’t'} been confirmed by a PC receipt yet, so ${old.length > 1 ? 'they’re' : 'it’s'} still taking space on this phone.\n\nExport them, get the ZIPs to whoever combines them, then load the latest receipt (Menu → Load PC receipt). Photos are only cleared after the PC confirms it has them.`);
+  alertSheet('Photos not checked yet', `${old.length} photo${old.length > 1 ? 's' : ''} (${mb(bytes)}), the oldest from ${first.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${old.length > 1 ? 'haven’t' : 'hasn’t'} been found in a saved ZIP yet, so ${old.length > 1 ? 'they’re' : 'it’s'} still taking space on this phone.\n\nExport them, then run Check exports (Export screen) on the saved ZIPs. Photos are only cleared after they’ve been checked.`);
 }
 loadAll().then(() => { applyZoomLock(); render(); refreshStorage(); setTimeout(crcIdle, 8000); setTimeout(() => autoClean().then(() => unconfirmedReminder()).catch(() => {}), 1500); }).catch(e => { document.getElementById('app').innerHTML = '<div class="welcome"><h1>Storage unavailable</h1><p>' + esc(e.message || e) + '</p><p>Private Browsing blocks storage. Open the app from your Home Screen or a normal Safari tab.</p></div>'; });

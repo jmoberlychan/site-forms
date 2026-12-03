@@ -1,6 +1,6 @@
 /* Site Defects – Combine (PC). Unpacks export ZIPs into one folder per project, keeps each inspector's newest
    spreadsheet, builds "<project> Combined Defects.xlsx" (conflicts left blank + highlighted, resolutions kept
-   between runs, everyone's change logs merged) and writes the receipt the phones use to clear space.
+   between runs, everyone's change logs merged), and checks that every inspector's photos are in the project folder.
    Uses the browser's folder access (Edge / Chrome). Nothing is uploaded anywhere.
    1.15.0: copies several photos at once, lists each folder once, looks through the project's photos once, shows the
    time left, can be paused and resumed (also after closing the tab or losing the connection), keeps the PC awake. */
@@ -17,7 +17,7 @@ const openDb = (name, store) => new Promise((res, rej) => { const r = indexedDB.
 const DBS = { h: openDb('site-defects-combine', 'h'), done: openDb('site-defects-combine-progress', 'done') };
 async function hget(k, store = 'h') { const d = await DBS[store]; return new Promise(r => { const q = d.transaction(store).objectStore(store).get(k); q.onsuccess = () => r(q.result || null); q.onerror = () => r(null); }); }
 async function hset(k, v, store = 'h') { const d = await DBS[store]; return new Promise(r => { const t = d.transaction(store, 'readwrite'); v == null ? t.objectStore(store).delete(k) : t.objectStore(store).put(v, k); t.oncomplete = () => r(); t.onerror = () => r(); }); }
-const H = { zip: null, dest: null, rcpt: null };
+const H = { zip: null, dest: null };
 async function permit(h, mode) {
   if (!h) return false;
   const o = { mode };
@@ -25,10 +25,10 @@ async function permit(h, mode) {
   return (await h.requestPermission(o)) === 'granted';
 }
 function showChosen() {
-  for (const [k, id] of [['zip', 'zipName'], ['dest', 'destName'], ['rcpt', 'rcptName']]) {
+  for (const [k, id] of [['zip', 'zipName'], ['dest', 'destName']]) {
     const el = $('#' + id); el.textContent = H[k] ? H[k].name : 'Not chosen'; el.classList.toggle('empty', !H[k]);
   }
-  $('#zipClear').classList.toggle('hidden', !H.zip); $('#rcptClear').classList.toggle('hidden', !H.rcpt);
+  $('#zipClear').classList.toggle('hidden', !H.zip);
   showButtons();
 }
 async function pick(k, mode) {
@@ -57,7 +57,7 @@ function showButtons() {
   go.textContent = C.running ? (C.paused ? 'Resume' : 'Combine') : (S0.unfinished ? 'Resume' : 'Combine');
   go.disabled = C.running ? !C.paused : !H.dest;
   pz.classList.toggle('hidden', !C.running || C.paused);
-  for (const id of ['zipPick', 'destPick', 'rcptPick', 'zipClear', 'rcptClear']) $('#' + id).disabled = C.running;
+  for (const id of ['zipPick', 'destPick', 'zipClear']) $('#' + id).disabled = C.running;
   $('#resumeNote').classList.toggle('hidden', C.running || !S0.unfinished);
 }
 async function pauseNow(why) {
@@ -259,7 +259,7 @@ async function writeBlob(dir, name, blob) {
 /* 1.18.0: the Photo Review page writes ratings, categories and comments into the sorted photos (their XMP block only),
    which changes their size. Each such photo's original size is kept in the project's ledger (Review\_photo-meta), so
    Combine still recognises it as the same photo: a ZIP bringing the unchanged photo is skipped (the copy with the
-   review metadata stays), duplicates are tidied, and the receipt reports the original size the phones check against. */
+   review metadata stays), duplicates are tidied, and the sort check works as before. */
 const LEDGERS = new Map();
 const R0 = { photoGaps: 0 };   // 1.18.2: days with photos not in the project folder (for the summary)   // project root -> Map(photo name -> { orig, size, hash, t })
 async function ledgerFor(root) {
@@ -456,22 +456,13 @@ async function newestSheets(projDir, R) {
 }
 
 /* ---------------- step B2: the project's photos, looked at once (1.15.0) ----------------
-   One pass through the Photos folder serves both the tidy-up below and the receipt (until 1.14.0 each walked the
+   One pass through the Photos folder serves both the tidy-up below and the photo count (until 1.14.0 each walked the
    whole folder separately). Several folders and files are looked at at the same time; files whose size was checked
    or written earlier in this run aren't asked about again. */
 function limiter(n) {
   let active = 0; const q = [];
   const next = () => { if (active >= n || !q.length) return; active++; const [fn, res, rej] = q.shift(); fn().then(res, rej).finally(() => { active--; next(); }); };
   return fn => new Promise((res, rej) => { q.push([fn, res, rej]); next(); });
-}
-async function previousReceiptCount(projDir, root) {
-  try {
-    const rd = await projDir.getDirectoryHandle('Receipts');
-    for await (const [name, h] of rd.entries()) if (h.kind === 'file' && name.startsWith(root.replace(/ Inspection$/, '') + ' receipt ') && name.endsWith('.json')) {
-      const d = JSON.parse(await (await h.getFile()).text()); if (d && Array.isArray(d.files)) return d.files.length;
-    }
-  } catch (_) {}
-  return 0;
 }
 async function scanPhotos(projDir, root, known) {
   const L = await ledgerFor(root);
@@ -499,7 +490,7 @@ async function scanPhotos(projDir, root, known) {
    to another unit. The newest record of where each photo belongs (each export ZIP's "Photo index" file, and each
    inspector's newest spreadsheet) decides. Another copy is removed only when it has the same name and the same
    size as the copy in the right place, so nothing that isn't an exact duplicate is ever deleted. */
-// 1.17.0: the other photos named in the photo indexes, and their copies in Unsorted\Renamed (for the receipt)
+// 1.17.0: the other photos named in the photo indexes, and their copies in Unsorted\Renamed (for the photo count and check)
 const others = new Map();   // photo name -> { size, at }
 async function otherCopy(projDir, name) {
   const nf = e => e && (e.name === 'NotFoundError' || e.name === 'TypeMismatchError');
@@ -796,23 +787,6 @@ function buildCombinedModel(sheets, resolutions, now) {
   };
 }
 
-/* ---------------- step D: receipt ---------------- */
-async function receipt(projDir, root, files) {
-  const now = Date.now();
-  const body = JSON.stringify({ type: 'site-defects-receipt', version: 1, root, created: new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19), computer: 'Combine page', files: files.map(f => ({ p: f.rel, s: f.osize != null ? f.osize : f.size })) });
-  const rname = `${root.replace(/ Inspection$/, '')} receipt ${stamp(now)}.json`;
-  const blob = new Blob([body], { type: 'application/json' });
-  async function put(dir, label) {
-    const old = [];
-    for await (const [name, h] of dir.entries()) if (h.kind === 'file' && name !== rname && name.startsWith(root.replace(/ Inspection$/, '') + ' receipt ') && name.endsWith('.json')) old.push(name);
-    await writeBlob(dir, rname, blob);      // the new receipt first, then the old ones go: there's always one
-    for (const name of old) { try { await dir.removeEntry(name); } catch (_) {} }
-    log(`  Receipt: ${label}\\${rname}`);
-  }
-  await withConn(async () => put(await projDir.getDirectoryHandle('Receipts', { create: true }), root + '\\Receipts'), 'the receipt');
-  if (H.rcpt) { try { await put(H.rcpt, H.rcpt.name); } catch (e) { log('  Couldn’t copy the receipt to ' + H.rcpt.name + ': ' + e.message, 'warn'); } }
-  return files.length;
-}
 
 /* ---------------- run ---------------- */
 async function run() {
@@ -825,7 +799,6 @@ async function run() {
   let finishedOk = false;
   try {
     if (!await permit(H.dest, 'readwrite')) { log('Permission to write to the project folder was not given.', 'err'); return; }
-    if (H.rcpt && !await permit(H.rcpt, 'readwrite')) { log('No permission for the receipt folder: the receipt will only be written in the project folder.', 'warn'); H.rcpt = null; }
     keepAwake(); await saveSession();
     const steps = H.zip ? 3 : 2;
     if (H.zip) {
@@ -841,7 +814,7 @@ async function run() {
       const projDir = await withConn(() => H.dest.getDirectoryHandle(root, { create: true }), root);
       phase({ step: `Step ${steps - 1} of ${steps}: checking the project folder`, label: root, kind: 'files' });
       const sheets = await withConn(() => newestSheets(projDir, R), 'the spreadsheets');
-      P.total = (await previousReceiptCount(projDir, root)) + R.added;
+      P.total = ((await hget('count:' + root).catch(() => 0)) || 0) + R.added;   // about how many photos the folder holds (counted last run)
       const files = await scanPhotos(projDir, root, known);
       const fixes = await fixFiling(projDir, root, sheets, files, known, R);
       const removed = await tidyPhotos(projDir, sheets, files, R, fixes);
@@ -872,11 +845,11 @@ async function run() {
       }
       const extra = await otherFiles(projDir);
       if (extra.length) log(`  Other photos (not for a unit, in Unsorted\\Renamed): ${extra.length}`);
-      const n = await receipt(projDir, root, [...files.filter(f => !removed.has(f)), ...extra]);
-      log(`  Photos in the folder: ${n}`);
+      const n = files.filter(f => !removed.has(f)).length + extra.length;
+      log(`  Photos in the folder: ${n}`); hset('count:' + root, files.length).catch(() => {});
       try { await photoCheck(projDir, sheets, files.filter(f => !removed.has(f))); } catch (e) { log('  Photo check couldn’t run: ' + e.message, 'warn'); }
       const empty = files.filter(f => !f.size && !removed.has(f));
-      if (empty.length) { log(`  ${empty.length} empty file(s), left by a copy that was cut off. Put the ZIPs they came from in the ZIP folder and click Combine: they’re filled in. Until then the phones keep those photos.`, 'warn'); empty.slice(0, 20).forEach(f => log('    ' + f.rel, 'warn')); }
+      if (empty.length) { log(`  ${empty.length} empty file(s), left by a copy that was cut off. Put the ZIPs they came from in the ZIP folder and click Combine: they’re filled in.`, 'warn'); empty.slice(0, 20).forEach(f => log('    ' + f.rel, 'warn')); }
     }
     log('');
     log(`Done in ${dur((Date.now() - C.t0) / 1000)}. ${R.added} new file(s) added, ${R.same} already there.`, 'ok');
@@ -887,9 +860,8 @@ async function run() {
     if (R.sorted.length) log(`${R.sorted.length} photo(s) filed under the wrong component were moved into the folder of the component they prove (see above).`, 'ok');
     if (R.sortNotes.length) { log('Sort check:', 'warn'); R.sortNotes.forEach(c => log('  ' + c, 'warn')); }
     if (R.conflicts.length) { log(`${R.conflicts.length} file(s) had the same name as a different file already there. Both were kept:`, 'warn'); R.conflicts.forEach(c => log('  ' + c, 'warn')); }
-    if (R.sheetNotes.length) { log('Spreadsheets (photos and the receipt are not affected):', 'warn'); R.sheetNotes.forEach(c => log('  ' + c, 'warn')); }
-    if (R.failed.length) { log(`${R.failed.length} file(s) could not be unpacked. They are NOT in the receipt, so the phones keep them:`, 'err'); R.failed.forEach(c => log('  ' + c, 'err')); }
-    log('Next: inspectors load the newest receipt in the app (Menu → Load PC receipt).');
+    if (R.sheetNotes.length) { log('Spreadsheets (photos are not affected):', 'warn'); R.sheetNotes.forEach(c => log('  ' + c, 'warn')); }
+    if (R.failed.length) { log(`${R.failed.length} file(s) could not be unpacked (put their ZIPs in the ZIP folder and click Combine again):`, 'err'); R.failed.forEach(c => log('  ' + c, 'err')); }
     finishedOk = true;
   } catch (e) {
     log('Stopped: ' + (e && e.message || e), 'err');
@@ -912,14 +884,12 @@ function showUnfinished() {
 }
 (async () => {
   if (!window.showDirectoryPicker) { $('#unsupported').classList.remove('hidden'); document.querySelectorAll('button').forEach(b => b.disabled = true); return; }
-  H.zip = await hget('zip'); H.dest = await hget('dest'); H.rcpt = await hget('rcpt');
+  H.zip = await hget('zip'); H.dest = await hget('dest');
   S0.unfinished = await hget('unfinished');
   showChosen(); showUnfinished();
   $('#zipPick').onclick = () => pick('zip', 'read');
   $('#destPick').onclick = () => pick('dest', 'readwrite');
-  $('#rcptPick').onclick = () => pick('rcpt', 'readwrite');
   $('#zipClear').onclick = async () => { H.zip = null; await hset('zip', null); showChosen(); };
-  $('#rcptClear').onclick = async () => { H.rcpt = null; await hset('rcpt', null); showChosen(); };
   $('#go').onclick = () => C.running ? resumeNow() : run();
   $('#pause').onclick = () => pauseNow();
 })();

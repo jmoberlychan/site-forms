@@ -64,7 +64,7 @@ Netlify Drop (app.netlify.com/drop) also works: drag this folder onto the page a
      - Once the link page is closed, the photos are permanent, as before (from 1.10.3): a photo taken by mistake then simply stays unlinked. Photos already in **Unlinked**, exported photos and photos added from the library can never be deleted.
    - *Batches:* **Photos before linking** (– 1…10 +, above the camera button) sets how many photos you take before linking them all to one condition. You can change it at any time, including mid-batch.
    - **Video:** in the camera, swipe to **Video** (or tap the video icon) and record. Videos are named, sorted, linked and exported exactly like photos (for example `267180.00 2026-10-28 JJM 0043.mov`) and share the same numbering. They're stored as recorded, so they use a lot of space: about 60–200 MB per minute.
-   - **Other photos** (from 1.17.0): for photos that aren't about any unit or component, such as a screenshot of the weather or a lunch receipt. **Menu → Other photos**, then **＋ Library** or **📷 Take photo** (this uses the iPhone camera). They get the next photo number and the usual name (for example `267180.00 2026-11-30 JJM 0143.jpg`), with their details written in like any photo. They're exported in **Unsorted** only (Original names and Renamed), whichever copies are chosen, and never appear in the sorted Photos folders or the spreadsheet. A photo taken at a unit by mistake can be moved there: in **Unlinked**, select it, tap **Move**, and choose **Other photos** at the top of the list. From Other photos, select photos and tap **Move to a unit…** to send them back to a unit's Unlinked photos. The Combine page lists them in the receipt (from `Unsorted\Renamed`), so they're cleared from the phone like other photos, and it removes the old sorted copy of a photo that was moved to Other photos after it was exported.
+   - **Other photos** (from 1.17.0): for photos that aren't about any unit or component, such as a screenshot of the weather or a lunch receipt. **Menu → Other photos**, then **＋ Library** or **📷 Take photo** (this uses the iPhone camera). They get the next photo number and the usual name (for example `267180.00 2026-11-30 JJM 0143.jpg`), with their details written in like any photo. They're exported in **Unsorted** only (Original names and Renamed), whichever copies are chosen, and never appear in the sorted Photos folders or the spreadsheet. A photo taken at a unit by mistake can be moved there: in **Unlinked**, select it, tap **Move**, and choose **Other photos** at the top of the list. From Other photos, select photos and tap **Move to a unit…** to send them back to a unit's Unlinked photos. Check exports confirms them in the ZIPs like any photo, so they're cleared from the phone the same way, and the Combine page removes the old sorted copy of a photo that was moved to Other photos after it was exported.
    - Photos and videos taken earlier with the iPhone Camera app can be added from **＋ Library** at the bottom of the main screen (from 1.11.1) or **Menu → Add photos & videos from library**. From 1.10.7 the app frees memory after each photo and keeps converted photos under 16 megapixels (the iPhone browser's limit), so a few hundred can be added in one go. A photo that still can't be read is offered to save to Files, never stored empty. For very large batches (500+), add them in a few rounds of 200–300.
      - **Date and order** (from 1.16.0): photos from the library are added in the order they were taken, oldest first, and numbered in that order. If any were taken before today, the app asks which date to put in their names: **the day each was taken** (from the photo's own details; a photo with no date recorded gets today's), **Today**, or **Another date** (one date for all of them). The app remembers the choice. Each date has its own numbering, so a photo named for an earlier day carries on from that day's last number (for example 0213 if that day already reached 0212).
      - **The photo's own details** (from 1.16.1): a library photo keeps everything it already records (location, time taken, device, lens and camera settings, software), and the Photo Log takes its location from the photo itself. The app only adds what's missing (its description of the project, unit and component, and the inspector). HEIC photos converted to JPEG keep their details too, and videos' own location, time and model are read for the Photo Log. iOS removes the location from photos handed to an app unless it's turned on: in the photo picker, tap **Options** at the top and turn on **Location**. The app warns when picked photos have no location. A photo with no location of its own that was taken in the last 10 minutes still gets the current location.
@@ -114,10 +114,9 @@ Netlify Drop (app.netlify.com/drop) also works: drag this folder onto the page a
 3. Open the Combine page and choose:
    - **Folder with the new ZIPs:** the incoming folder (optional; leave it empty to just rebuild the combined spreadsheet, for example after resolving conflicts).
    - **Where the combined project folder lives:** the folder that holds the project folder, for example `I:\Projects\267180.00` or `C:\Inspections`. `267180.00 Inspection` is created inside it. **Always use the same place for a project.** A folder on the PC itself (not one OneDrive syncs) is much faster than the I: drive: every photo means several trips to the drive, and over the network each trip waits. For speed, combine into `C:\Inspections` and copy the finished project folder to the I: drive when it says **Done**.
-   - **Also copy the receipt to (optional):** a shared OneDrive or Teams folder, so inspectors can load the newest receipt themselves on their iPhones.
 
    The page remembers these folders. The first time, and occasionally afterwards, Edge asks for permission to view and save changes in them: allow it.
-4. Click **Combine**. It goes through three steps: **copying** the photos from the ZIPs, **checking the project folder** (tidying old copies and listing every photo for the receipt), and **building the combined spreadsheet** (usually a minute or two) and the receipt. It's finished when it says **Done**.
+4. Click **Combine**. It goes through three steps: **copying** the photos from the ZIPs, **checking the project folder** (tidying old copies, counting the photos and checking each inspector's photos by day), and **building the combined spreadsheet** (usually a minute or two). It's finished when it says **Done**.
 
 **Time left** (from 1.15.0): under the progress bar, the page shows how far the current step has got (for example `1,240 of 5,800 files · 2.1 of 9.4 GB · 14 MB/s · about 25 min left`). The estimate starts after a few seconds and is based on the last minute's speed, so it settles as the copy goes on. Files copied by an earlier run don't count towards the speed, and paused time is left out.
 
@@ -128,7 +127,7 @@ Netlify Drop (app.netlify.com/drop) also works: drag this folder onto the page a
 - While a combine is running, the page keeps the PC from going to sleep, as long as the tab stays open and the lid stays open (closing the lid still sleeps the PC; pause first, or just carry on next time).
 - A copy that is cut off (the tab closed, the connection lost) can leave an **empty file** with the photo's name, because the browser creates the file before writing into it. The next run fills it in. (Up to 1.14.0, the next run kept the empty file and saved the photo beside it as `name (2)`. If you find 0 KB photos next to `(2)` copies, they came from that; the `(2)` copy is the real photo.) The page warns about any empty files left in the project folder.
 
-**Faster** (from 1.15.0), with nothing left out: several photos are copied at the same time; each folder is listed once instead of asking the drive about every photo separately; the project's photos are looked through once for both the tidy-up and the receipt (until 1.14.0 that was done twice); and photos copied or checked earlier in the same run aren't checked again. In a test with a simulated network drive, a combine took about an eighth of the time it took in 1.14.0, and running it again on ZIPs already combined about a tenth.
+**Faster** (from 1.15.0), with nothing left out: several photos are copied at the same time; each folder is listed once instead of asking the drive about every photo separately; the project's photos are looked through once for both the tidy-up and the photo count (until 1.14.0 that was done twice); and photos copied or checked earlier in the same run aren't checked again. In a test with a simulated network drive, a combine took about an eighth of the time it took in 1.14.0, and running it again on ZIPs already combined about a tenth.
 
 Each run:
 - Unpacks the ZIPs into one `Photos\Unit\Component` tree (plus `Unsorted`, if exported). Files already there are skipped; photos are never overwritten (if two different photos have the same name, both are kept). The page remembers which files from each ZIP are already in the project folder, so ZIPs combined before are skipped quickly; if the project folder is new, or a file has gone since, it's copied again.
@@ -136,11 +135,11 @@ Each run:
 - **Turned photos** (from 1.16.0): a photo turned in the app comes with the same name but a slightly different size. The copy changed last is kept: an older copy already in the project folder is replaced, and an older copy arriving in a ZIP combined later is skipped. Nothing else is ever overwritten.
 - Keeps the newest spreadsheet for each inspector beside the Photos folder and removes their older ones (they're still inside the original ZIPs). Spreadsheet-only exports (`.xlsx`) are filed the same way, even if they were renamed.
 - Rebuilds `<Project#> Combined Defects.xlsx` from scratch from each inspector's newest spreadsheet.
-- Writes a **receipt** listing every photo in the project folder (in `Receipts`, and in the optional shared folder).
+- Counts the photos in the project folder, and checks each inspector's photos by day against their spreadsheets (**Photo check**).
 
 Run it whenever ZIPs arrive, as often as you like: you don't need everyone's ZIPs first. Spreadsheets exported before app version 1.8.0 can't be combined (they lack the data the page reads); export again from 1.8.0.
 
-`Combine Site Defects exports.cmd` (double-click) still works as a backup for unpacking ZIPs and writing the receipt, but it doesn't build the combined spreadsheet.
+`Combine Site Defects exports.cmd` (double-click) still works as a backup for unpacking ZIPs, but it doesn't build the combined spreadsheet.
 
 ## The combined project spreadsheet
 
@@ -156,21 +155,25 @@ Each time a spreadsheet is exported, the app compares every result, note and pho
 
 ## Clearing space on the phone automatically
 
-On the iPhone, save the receipt to Files (or open it straight from the shared OneDrive folder), then in the app: **Menu → Load PC receipt**. Each receipt covers every photo combined so far, from all inspectors, so only the newest one matters. The app checks each photo against the receipt: it counts as confirmed only if the PC has it in the same unit and component folder, with the same file size. Photos that aren't in the receipt (not exported yet, exported Unsorted only, or moved to another unit since) are never removed.
+From 1.18.4 this runs from **Check exports** on the Export screen (the PC receipt is gone). After you export and save the ZIPs, tap **Check exports…** and choose them: every photo found complete in a saved ZIP, with the same checksum as the copy on the phone, counts as checked. Photos that haven't been checked (not exported yet, or exported but not found intact in the ZIPs chosen) are never removed.
 
-Confirmed photos are removed from the phone automatically once they're older than **Settings → Keep confirmed photos on the phone for** (3 days by default; it can be set to today only, 7 or 14 days, or never). If storage is over 80% full, confirmed photos older than today are removed sooner. Thumbnails, results, notes and links stay, so the spreadsheet is unchanged. The check runs whenever the app opens and whenever a receipt is loaded.
+Checked photos are removed from the phone automatically once they're older than **Settings → Keep checked photos on the phone for** (3 days by default; it can be set to today only, 7 or 14 days, or never). If storage is over 80% full, checked photos older than today are removed sooner. Thumbnails, results, notes and links stay, so the spreadsheet is unchanged. The clean-up runs whenever the app opens and straight after each Check exports, whose result says how many photos were cleared. In the photo viewer, a cleared photo says when it was checked.
 
-If photos two or more days old still haven't been confirmed by a receipt, the app reminds you (once a day) to export them and get them combined.
+If photos two or more days old still haven't been checked, the app reminds you (once a day) to export them and run Check exports.
+
+Photos that were only confirmed by an old PC receipt (before 1.18.4) aren't cleared until they're checked: run Check exports on their ZIPs once.
 
 ## The Menu
 
-From 1.11.1, in this order: **Projects**; **Defective conditions missing photos** (red when any condition marked 1 has no photo); the **Built-in camera** switch; **Add photos & videos from library**; **Other photos** (from 1.17.0); **Edit lists**; **Get the Excel template**; **Load PC receipt**; **Export spreadsheet & photos**; **Settings & storage**.
+From 1.11.1, in this order: **Projects**; **Defective conditions missing photos** (red when any condition marked 1 has no photo); the **Built-in camera** switch; **Add photos & videos from library**; **Other photos** (from 1.17.0); **Edit lists**; **Get the Excel template**; **Export spreadsheet & photos**; **Settings & storage**.
+
+**Done** goes back one page (from 1.18.4): from Settings it returns to the Menu, from the Menu to the main page, and from a Check exports result to the Export screen.
 
 While the Menu or any other panel is open (unit and component lists, Unlinked, the link page, Settings and so on), the screen behind it doesn't scroll.
 
 ## Test mode (from 1.14.0)
 
-For trying out the whole process (exporting, combining on the PC, loading the receipt) with lots of made-up data, on one iPhone. **Settings → Open test mode…**
+For trying out the whole process (exporting, checking the exports, combining on the PC) with lots of made-up data, on one iPhone. **Settings → Open test mode…**
 
 - **Test phones A–F:** each is a separate "inspector" (A is inspector TA, B is TB, and so on) with its own storage, completely apart from your real projects and photos, which aren't touched. Switching reloads the app. An orange **TEST PHONE** band shows at the top while one is open; **Test mode → Back to the real phone** returns to your real data.
 - **Fill with test data:** builds the test project `999999.00-TEST` (Test Condominiums) and records it as that test phone's inspector:
@@ -180,7 +183,7 @@ For trying out the whole process (exporting, combining on the PC, loading the re
   - **Results already recorded:** **Keep**, or **Change some** (about 1 in 10) to test the Change Log and later combines.
   - What it records: results for about 85% of units; typed answers; windows and doors (the same number on every test phone, so they match when combined); notes; and photos made up on the spot, showing what they're of. Photos go through the normal steps: numbered and renamed, location and details written in, linked (some unlinked, some general, a few linked to two conditions).
   - Each test phone covers two of every four components, so every component is covered by two phones, and they disagree about 1 time in 25, so combining has real conflicts.
-- **Then do everything for real:** Export, save the ZIPs to Files, move them to the PC, run the Combine page, and load the receipt on each test phone (**Menu → Load PC receipt**). Fill again (for example as "Yesterday", or with changed results), export the new photos and combine again, to test later batches.
+- **Then do everything for real:** Export, save the ZIPs to Files, move them to the PC, run **Check exports** on each test phone, and run the Combine page. Fill again (for example as "Yesterday", or with changed results), export the new photos and combine again, to test later batches.
 - **Delete test phone X** removes that test phone's data and goes back to the real phone.
 
 ## Screen zoom
@@ -244,7 +247,7 @@ Units, components and conditions that are no longer in the file are kept if they
 ## Good habits
 
 - Export **"Spreadsheet + new photos"** at the end of each site day. This is your backup. The app's data lives only on the phone, and deleting the app deletes it.
-- Export new photos as often as you like during the day; combine them on the PC and load the receipt to free space. Planning figure: about 7 MB per photo on an iPhone 17 Pro (21 MB in the ZIP with both Sorted and Unsorted copies).
+- Export new photos as often as you like during the day; run Check exports on the saved ZIPs to free space, and combine them on the PC. Planning figure: about 7 MB per photo on an iPhone 17 Pro (21 MB in the ZIP with both Sorted and Unsorted copies).
 - If storage gets tight, choose **Settings → Photo size → Medium**.
 
 ## Versions and rolling back

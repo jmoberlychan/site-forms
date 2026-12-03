@@ -5,7 +5,7 @@
    data is copied byte for byte, and nothing else in the file is touched.
    Photos in Unsorted (Original names and Renamed) are never written to.
    Because the photo's size changes, its original size is kept in the photo (sd:OrigSize) and in a small ledger
-   (Review\_photo-meta\<initials>.json), so the Combine page and the phone's receipt check still recognise it. */
+   (Review\_photo-meta\<initials>.json), so the Combine page still recognises it. */
 (function (root) {
   'use strict';
   const NS = {

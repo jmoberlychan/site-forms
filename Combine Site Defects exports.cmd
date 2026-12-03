@@ -20,8 +20,8 @@ exit /b
 #     Files that are already there are skipped. Photos are never overwritten. A spreadsheet is
 #     replaced only by a newer spreadsheet with the same name.
 #  3. Keeps only the newest spreadsheet for each inspector (older copies are still inside the ZIPs).
-#  4. Writes a receipt listing every photo now in the folder. Send it to each inspector and load it
-#     in the app (Menu > Load PC receipt): the phone then clears only photos the PC really has.
+#  4. Counts the photos now in the folder. (Phones clear space with Check exports in the app,
+#     from 1.18.4: nothing needs to come back from the PC.)
 #
 # It only reads the ZIPs and writes into the destination folder. It never sends anything anywhere.
 # ---------------------------------------------------------------------------------------------
@@ -162,11 +162,8 @@ foreach ($f in ($found | Sort-Object { $_.Zip.Name })) {
   } finally { $arc.Dispose() }
 }
 
-# ---- 3 + 4. per project: newest spreadsheet per inspector, and a receipt ----
-$utf8 = New-Object System.Text.UTF8Encoding($false)
-function J([string]$t) { return '"' + ($t -replace '\\', '\\' -replace '"', '\"') + '"' }
-$receipts = New-Object System.Collections.Generic.List[string]
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# ---- 3 + 4. per project: newest spreadsheet per inspector, and a photo count ----
+$opened = $null
 foreach ($root in $projects) {
   $dir = Join-Path $base $root
   Write-Host ''
@@ -197,27 +194,10 @@ foreach ($root in $projects) {
   }
 
   $photoDir = Join-Path $dir 'Photos'
-  $sb = New-Object System.Text.StringBuilder
-  [void]$sb.Append('{"type":"site-defects-receipt","version":1,"root":' + (J $root) + ',"created":' + (J (Get-Date -Format 's')) + ',"computer":' + (J $env:COMPUTERNAME) + ',"files":[')
   $n = 0
-  if (Test-Path -LiteralPath $photoDir) {
-    $cut = (Get-Item -LiteralPath $dir).FullName.TrimEnd('\').Length + 1
-    foreach ($p in Get-ChildItem -LiteralPath $photoDir -Recurse -File) {
-      if ($n) { [void]$sb.Append(',') }
-      [void]$sb.Append('{"p":' + (J ($p.FullName.Substring($cut).Replace('\', '/'))) + ',"s":' + $p.Length + '}')
-      $n++
-    }
-  }
-  [void]$sb.Append(']}')
-  $rdir = Join-Path $dir 'Receipts'
-  New-Item -ItemType Directory -Force -Path $rdir | Out-Null
-  Get-ChildItem -LiteralPath $rdir -Filter '* receipt *.json' -File | Remove-Item
-  $rname = ($root -replace ' Inspection$', '') + ' receipt ' + $stamp + '.json'
-  $rpath = Join-Path $rdir $rname
-  [IO.File]::WriteAllText($rpath, $sb.ToString(), $utf8)
-  $receipts.Add($rpath)
+  if (Test-Path -LiteralPath $photoDir) { $n = @(Get-ChildItem -LiteralPath $photoDir -Recurse -File).Count }
   Write-Host ('  Photos in the folder: ' + $n)
-  Write-Host ('  Receipt: ' + $rpath)
+  if (-not $opened) { $opened = $dir }
 }
 
 Write-Host ''
@@ -227,14 +207,12 @@ if ($conflicts.Count) {
   $conflicts | ForEach-Object { Write-Host ('  ' + $_) }
 }
 if ($sheetNotes.Count) {
-  Write-Host 'Spreadsheets (photos and the receipt are not affected; close Excel and run the tool again to finish these):' -ForegroundColor Yellow
+  Write-Host 'Spreadsheets (photos are not affected; close Excel and run the tool again to finish these):' -ForegroundColor Yellow
   $sheetNotes | ForEach-Object { Write-Host ('  ' + $_) }
 }
 if ($failed.Count) {
-  Write-Host ('' + $failed.Count + ' file(s) could not be unpacked. They are NOT in the receipt, so the phones keep them:') -ForegroundColor Red
+  Write-Host ('' + $failed.Count + ' file(s) could not be unpacked (run the tool again on their ZIPs):') -ForegroundColor Red
   $failed | ForEach-Object { Write-Host ('  ' + $_) }
 }
 Write-Host ''
-Write-Host 'Next: send the receipt file to each inspector (email, Teams or AirDrop).'
-Write-Host 'On the iPhone, save it to Files, then in the app: Menu > Load PC receipt.'
-if ($receipts.Count) { Start-Process explorer.exe -ArgumentList ('/select,"' + $receipts[0] + '"') }
+if ($opened) { Start-Process explorer.exe -ArgumentList ('"' + $opened + '"') }
