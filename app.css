@@ -693,3 +693,4 @@ html.sheet-open, html.sheet-open body { overflow: hidden; }
 .sch-off-h { margin-top: 18px; }
 /* 1.18.1: photos taken, by day (Export) */
 .daycount td{padding:4px 4px;border-top:1px solid rgba(0,0,0,.08);vertical-align:top}
+.ok{color:#2E7D32}

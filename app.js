@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.1';
+const APP_VERSION = '1.18.2';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -4305,10 +4305,11 @@ function dayCountsHTML() {
   const days = new Map();
   for (const ph of S.photos) {
     const k = nameDayOf(ph) + '|' + ph.initials; let d = days.get(k);
-    if (!d) days.set(k, d = { day: nameDayOf(ph), ini: ph.initials, n: 0, vid: 0, other: 0, lo: Infinity, hi: 0, todo: 0 });
+    if (!d) days.set(k, d = { day: nameDayOf(ph), ini: ph.initials, n: 0, vid: 0, other: 0, lo: Infinity, hi: 0, todo: 0, chk: 0 });
     d.n++; if (isVideo(ph)) d.vid++; if (ph.other) d.other++;
     if (ph.seq) { d.lo = Math.min(d.lo, ph.seq); d.hi = Math.max(d.hi, ph.seq); }
     if (!ph.removed && needsExport(ph, 'r') && needsExport(ph, 'o')) d.todo++;
+    if (zipChecked(ph)) d.chk++;
   }
   if (!days.size) return '';
   const dayTxt = k => new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6)).toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
@@ -4316,12 +4317,136 @@ function dayCountsHTML() {
     const what = `${d.n - d.vid} photo${d.n - d.vid === 1 ? '' : 's'}${d.vid ? ` + ${d.vid} video${d.vid === 1 ? '' : 's'}` : ''}`;
     const nums = d.hi ? `${esc(d.ini)} ${pad(d.lo, 4)}–${pad(d.hi, 4)}` : esc(d.ini);
     const gap = d.hi && d.hi - d.lo + 1 !== d.n ? ` <b class="warn">(${d.hi - d.lo + 1 - d.n} number${d.hi - d.lo + 1 - d.n === 1 ? '' : 's'} missing)</b>` : '';
-    return `<tr><td>${dayTxt(d.day)}</td><td>${nums}${gap}</td><td style="text-align:right">${what}</td><td>${d.todo ? `<b class="warn">${d.todo} not exported</b>` : '✓ all exported'}</td></tr>`;
+    const st = d.todo ? `<b class="warn">${d.todo} not exported</b>` : d.chk === d.n ? '<b class="ok">✓ exported and checked</b>' : `✓ exported · ${d.chk ? `${d.n - d.chk} not checked` : 'not checked'}`;
+    return `<tr><td>${dayTxt(d.day)}</td><td>${nums}${gap}</td><td style="text-align:right">${what}</td><td>${st}</td></tr>`;
   }).join('');
   return `<div class="section-h">Photos taken, by day</div>
     <table class="daycount" style="width:100%;border-collapse:collapse;font-size:13px">${rows}</table>
-    <p class="note" style="margin-top:4px">Compare with the PC: each day's photos are numbered without gaps, so the last number is the day's total (videos and other photos included).</p>`;
+    <p class="note" style="margin-top:4px">Each day's photos are numbered without gaps, so the last number is the day's total (videos and other photos included). <b>Check exports</b> opens the ZIPs you saved and confirms every photo is in them, intact.</p>
+    <button class="btn ghost" id="x-check" style="width:100%">Check exports…</button>`;
 }
+
+/* ================= Check exports (1.18.2) =================
+   Opens the export ZIPs the inspector saved (in Files or OneDrive), reads each ZIP's table of contents, and ticks off every
+   photo found there with the same name, size and checksum as the copy on this phone. Any number of ZIPs, from any days,
+   in one go; photos already checked stay checked, so it can be run again after more exports. Optionally every byte of
+   every photo is read back too, which also catches damage inside a file. */
+const zipChecked = ph => !!(ph.chk && ph.crc != null && ph.chk.crc === ph.crc && ph.chk.size === ph.crcSize);
+async function zipIndex(file) {
+  const u32 = (v, o) => v.getUint32(o, true), u16 = (v, o) => v.getUint16(o, true), u64 = (v, o) => Number(v.getBigUint64(o, true));
+  const tl = Math.min(file.size, 65557 + 20); const tb = await file.slice(file.size - tl).arrayBuffer(), tv = new DataView(tb);
+  let e = -1; for (let i = tl - 22; i >= 0; i--) if (u32(tv, i) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error('not a complete ZIP (its end is missing)');
+  let n = u16(tv, e + 10), cdSize = u32(tv, e + 12), cdOff = u32(tv, e + 16);
+  if (n === 0xFFFF || cdSize === 0xFFFFFFFF || cdOff === 0xFFFFFFFF) {
+    if (e < 20 || u32(tv, e - 20) !== 0x07064b50) throw new Error('damaged ZIP64 information');
+    const z = u64(tv, e - 20 + 8), zv = new DataView(await file.slice(z, z + 56).arrayBuffer());
+    if (u32(zv, 0) !== 0x06064b50) throw new Error('damaged ZIP64 information');
+    n = u64(zv, 32); cdSize = u64(zv, 40); cdOff = u64(zv, 48);
+  }
+  if (cdOff + cdSize > file.size) throw new Error('the ZIP is cut off');
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer()), dec = new TextDecoder(), out = [];
+  for (let p = 0; p + 46 <= cd.byteLength && u32(cd, p) === 0x02014b50;) {
+    const method = u16(cd, p + 10), crc = u32(cd, p + 16); let csize = u32(cd, p + 20), usize = u32(cd, p + 24);
+    const nl = u16(cd, p + 28), xl = u16(cd, p + 30), cl = u16(cd, p + 32); let loff = u32(cd, p + 42);
+    const name = dec.decode(new Uint8Array(cd.buffer, p + 46, nl));
+    for (let x = p + 46 + nl; x + 4 <= p + 46 + nl + xl;) {
+      const id = u16(cd, x), len = u16(cd, x + 2);
+      if (id === 1) { let q = x + 4; if (usize === 0xFFFFFFFF) { usize = u64(cd, q); q += 8; } if (csize === 0xFFFFFFFF) { csize = u64(cd, q); q += 8; } if (loff === 0xFFFFFFFF) { loff = u64(cd, q); q += 8; } }
+      x += 4 + len;
+    }
+    out.push({ name, crc, csize, usize, loff, method });
+    p += 46 + nl + xl + cl;
+  }
+  if (out.length !== n) throw new Error('its table of contents is damaged');
+  return out;
+}
+async function entryCrc(file, en) {   // read the photo itself back out of the ZIP and work out its checksum
+  const lh = new DataView(await file.slice(en.loff, en.loff + 30).arrayBuffer());
+  if (lh.getUint32(0, true) !== 0x04034b50 || en.method !== 0) return null;
+  const start = en.loff + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+  if (start + en.csize > file.size) return -1;
+  return crcOfBlob(file.slice(start, start + en.csize));
+}
+function checkExports() {
+  if (!S.project) return;
+  openSheet({
+    title: 'Check exports',
+    body: `<p class="note" style="margin-top:0">Choose the export ZIPs you saved for this project, as many as you like (in the file picker, tap <b>Select</b>, then the ZIPs, or <b>Select All</b>). The app reads each one and confirms that every photo in it is complete and matches the copy on this phone.</p>
+      <p class="note">Photos already checked stay checked, so you can run this again after more exports, choosing just the new ZIPs or all of them.</p>
+      <label class="check toggle-row"><input type="checkbox" id="ck-full"><span>Also read every photo back (slower)<span class="hint">Normally the app checks each ZIP's table of contents (names, sizes and checksums), which takes a moment. This also re-reads every photo to catch damage inside a file: about 10–30 seconds per GB.</span></span></label>
+      <p class="note">ZIPs saved on the iPhone (On My iPhone) open fastest. From OneDrive, the iPhone may download each ZIP first.</p>`,
+    foot: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="ck-go">Choose ZIPs…</button>`,
+    mount(el, close) {
+      $('#ck-go', el).onclick = () => {
+        const full = $('#ck-full', el).checked, inp = document.createElement('input');
+        inp.type = 'file'; inp.multiple = true; inp.accept = '.zip,application/zip';
+        inp.onchange = () => { const fs = [...inp.files]; close(); if (fs.length) runCheck(fs, full); };
+        inp.click();
+      };
+    }
+  });
+}
+async function runCheck(files, full) {
+  const proj = S.project, num = safeName(proj.number);
+  const byName = new Map(S.photos.map(p => [p.name, p]));
+  const found = new Set(), bad = [], notes = [];
+  let other = 0, nPh = 0;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]; busy(`Checking ZIP ${i + 1} of ${files.length}…`);
+      let idx; try { idx = await zipIndex(f); } catch (e) { notes.push(`${f.name}: ${e.message}`); continue; }
+      const roots = new Set(idx.map(x => x.name.split('/')[0]));
+      if (![...roots].some(r => r.startsWith(num + ' ') || r === num || r.startsWith(num))) { other++; continue; }
+      const ents = idx.filter(x => /\/(Photos|Unsorted\/Renamed)\//.test(x.name) && !x.name.endsWith('/'));
+      for (let k = 0; k < ents.length; k++) {
+        const en = ents[k], base = en.name.split('/').pop(), ph = byName.get(base);
+        if (!ph || found.has(ph.id)) continue;
+        const size = ph.crcSize != null ? ph.crcSize : ph.size;
+        if (ph.crc == null || en.crc !== (ph.crc >>> 0) || en.usize !== size) { bad.push({ ph, why: 'different from the copy on this phone', zip: f.name }); continue; }
+        if (full) {
+          if (k % 5 === 0) busy(`Checking ZIP ${i + 1} of ${files.length}: photo ${k + 1} of ${ents.length}…`);
+          const c = await entryCrc(f, en);
+          if (c === -1) { bad.push({ ph, why: 'cut off in the ZIP', zip: f.name }); continue; }
+          if (c != null && c !== en.crc) { bad.push({ ph, why: 'damaged in the ZIP', zip: f.name }); continue; }
+        }
+        found.add(ph.id); nPh++;
+      }
+    }
+    const now = Date.now(); let newly = 0;
+    for (const ph of S.photos) if (found.has(ph.id)) { if (!zipChecked(ph)) newly++; ph.chk = { crc: ph.crc, size: ph.crcSize != null ? ph.crcSize : ph.size, t: now }; await savePhotoMeta(ph); }
+    // bad copies of photos that turned up fine in another ZIP don't matter
+    const badNow = bad.filter(b => !found.has(b.ph.id) && !zipChecked(b.ph));
+    busy(null);
+    checkResult({ files: files.length, other, notes, newly, nPh, bad: badNow, full });
+  } catch (e) { busy(null); alertSheet('Couldn’t check the ZIPs', String(e.message || e)); }
+}
+function checkResult(r) {
+  // anything that didn't check out goes into the next export
+  for (const b of r.bad) if (!b.ph.removed) { b.ph.exp = { r: null, o: null }; savePhotoMeta(b.ph); }
+  const days = new Map();
+  for (const ph of S.photos) {
+    const k = nameDayOf(ph) + '|' + ph.initials; let d = days.get(k);
+    if (!d) days.set(k, d = { day: nameDayOf(ph), ini: ph.initials, n: 0, ok: 0, miss: [] });
+    d.n++; if (zipChecked(ph)) d.ok++; else d.miss.push(ph);
+  }
+  const dayTxt = k => new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6)).toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
+  const ranges = L => { const s = L.map(p => p.seq).filter(Boolean).sort((a, b) => a - b), out = []; for (const x of s) { const l = out[out.length - 1]; if (l && x === l[1] + 1) l[1] = x; else out.push([x, x]); } return out.map(([a, b]) => a === b ? pad(a, 4) : `${pad(a, 4)}–${pad(b, 4)}`).join(', '); };
+  const tot = [...days.values()].reduce((a, d) => a + d.n, 0), ok = [...days.values()].reduce((a, d) => a + d.ok, 0);
+  const rows = [...days.values()].sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.ini < b.ini ? -1 : 1).map(d => {
+    const ne = d.miss.filter(p => !p.removed && needsExport(p, 'r') && needsExport(p, 'o')), lost = d.miss.filter(p => !ne.includes(p));
+    return `<tr><td>${dayTxt(d.day)}</td><td>${esc(d.ini)}</td><td style="text-align:right">${d.ok} of ${d.n}</td><td>${d.ok === d.n ? '<b class="ok">✓</b>' : ''}</td></tr>
+      ${ne.length ? `<tr><td></td><td colspan="3" class="warn">Not exported yet: ${esc(d.ini)} ${ranges(ne)}</td></tr>` : ''}
+      ${lost.length ? `<tr><td></td><td colspan="3" class="warn">Exported, but not in the ZIPs checked: ${esc(d.ini)} ${ranges(lost)}</td></tr>` : ''}`;
+  }).join('');
+  openSheet({ title: ok === tot ? `✓ All ${tot} photos checked` : `${ok} of ${tot} photos checked`, foot: '<button class="btn" data-close>OK</button>', body: `
+    <p class="note" style="margin-top:0">${r.files} ZIP${r.files === 1 ? '' : 's'} read${r.full ? ', every photo read back' : ''} · ${r.newly} photo${r.newly === 1 ? '' : 's'} newly confirmed${r.other ? ` · ${r.other} ZIP${r.other === 1 ? ' was' : 's were'} for another project` : ''}.</p>
+    <table class="daycount" style="width:100%;border-collapse:collapse;font-size:13px">${rows}</table>
+    ${r.bad.length ? `<p class="warn" style="margin-top:10px"><b>${r.bad.length} photo${r.bad.length === 1 ? ' in the ZIPs doesn’t' : 's in the ZIPs don’t'} match:</b><br>${r.bad.slice(0, 12).map(b => `${esc(b.ph.name)}: ${esc(b.why)}`).join('<br>')}${r.bad.length > 12 ? '<br>…' : ''}<br>${r.bad.length === 1 ? 'It goes' : 'They go'} out again with the next export.</p>` : ''}
+    ${r.notes.length ? `<p class="warn" style="margin-top:10px"><b>Couldn’t read:</b><br>${r.notes.map(esc).join('<br>')}</p>` : ''}
+    ${rows.includes('Exported, but not in the ZIPs checked') ? '<p class="note">“Exported, but not in the ZIPs checked” usually means a ZIP wasn’t chosen, or didn’t save: choose it too, or export those photos again.</p>' : ''}` });
+}
+
 function openExport() {
   if (!S.project) return;
   const onPhone = S.photos.filter(hasBlob);
@@ -4360,6 +4485,7 @@ function openExport() {
       el.addEventListener('click', async e => {
         const b = e.target.closest('[data-seg]'); if (b) { opt[b.dataset.seg] = b.dataset.v; draw(); return; }
         if (e.target.closest('#x-missing')) { close(); missingSheet(); return; }
+        if (e.target.closest('#x-check')) { close(); checkExports(); return; }
         if (e.target.id === 'x-go') {
           S.settings.exportOpt = { ...opt }; await saveSettings();
           const ps = pick();

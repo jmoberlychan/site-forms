@@ -260,7 +260,8 @@ async function writeBlob(dir, name, blob) {
    which changes their size. Each such photo's original size is kept in the project's ledger (Review\_photo-meta), so
    Combine still recognises it as the same photo: a ZIP bringing the unchanged photo is skipped (the copy with the
    review metadata stays), duplicates are tidied, and the receipt reports the original size the phones check against. */
-const LEDGERS = new Map();   // project root -> Map(photo name -> { orig, size, hash, t })
+const LEDGERS = new Map();
+const R0 = { photoGaps: 0 };   // 1.18.2: days with photos not in the project folder (for the summary)   // project root -> Map(photo name -> { orig, size, hash, t })
 async function ledgerFor(root) {
   if (!LEDGERS.has(root)) {
     let L = new Map();
@@ -555,6 +556,41 @@ async function tidyPhotos(projDir, sheets, files, R, fixes) {
   return removed;
 }
 
+/* ---------------- photo check (1.18.2) ----------------
+   Each inspector's photos are numbered from 0001 every day without gaps, and their newest spreadsheet lists every photo
+   they'd taken when they exported it. So after each run the page can say, for each inspector and day, whether every
+   photo is in the project folder (in Photos, or in Unsorted\Renamed), and list the numbers of any that aren't. */
+async function photoCheck(projDir, sheets, files) {
+  const here = new Set(files.map(f => f.name));
+  try { const u = await (await projDir.getDirectoryHandle('Unsorted')).getDirectoryHandle('Renamed'); await withConn(async () => { for await (const [n, h] of u.entries()) if (h.kind === 'file') here.add(n); }, 'Unsorted\\Renamed'); } catch (_) {}
+  const want = new Set();
+  for (const s of sheets) if (s.data) for (const p of s.data.photos || []) want.add(p.name);
+  for (const n of others.keys()) want.add(n);   // other photos, from the photo indexes
+  const re = /^(.+?) (\d{4})-(\d{2})-(\d{2}) ([A-Za-z0-9]+) (\d{4,})\.\w+$/;
+  const groups = new Map();
+  for (const name of new Set([...want, ...here])) {
+    const m = name.match(re); if (!m) continue;
+    const k = `${m[5]}|${m[2]}${m[3]}${m[4]}`; let g = groups.get(k);
+    if (!g) groups.set(k, g = { ini: m[5], day: `${m[2]}-${m[3]}-${m[4]}`, nums: new Set(), missing: [] });
+    const n = +m[6]; g.nums.add(n);
+    if (want.has(name) && !here.has(name)) g.missing.push(n);
+  }
+  if (!groups.size) return;
+  const ranges = L => { const s = [...L].sort((a, b) => a - b), out = []; for (const x of s) { const l = out[out.length - 1]; if (l && x === l[1] + 1) l[1] = x; else out.push([x, x]); } return out.map(([a, b]) => a === b ? String(a).padStart(4, '0') : `${String(a).padStart(4, '0')}–${String(b).padStart(4, '0')}`).join(', '); };
+  const dayTxt = d => new Date(d + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
+  log('  Photo check (each inspector’s photos by day, from their spreadsheets):');
+  let bad = 0;
+  for (const g of [...groups.values()].sort((a, b) => a.ini < b.ini ? -1 : a.ini > b.ini ? 1 : a.day < b.day ? -1 : 1)) {
+    const hi = Math.max(...g.nums), never = [];
+    for (let n = 1; n <= hi; n++) if (!g.nums.has(n)) never.push(n);
+    const total = hi, have = total - g.missing.length - never.length;
+    const what = `${g.ini} ${dayTxt(g.day)}: 0001–${String(hi).padStart(4, '0')}`;
+    if (!g.missing.length && !never.length) log(`    ${what} · all ${total} here ✓`, 'ok');
+    else { bad++; log(`    ${what} · ${have} of ${total} here${g.missing.length ? ` · missing ${ranges(g.missing)} (in the spreadsheet, not in the folder: their ZIP hasn’t been combined yet, or didn’t save)` : ''}${never.length ? ` · ${ranges(never)} not seen anywhere yet (taken after the last spreadsheet export?)` : ''}`, 'warn'); }
+  }
+  if (bad) R0.photoGaps += bad;
+}
+
 /* ---------------- step B5: review metadata in the sorted photos (1.18.0) ----------------
    The review log (Review\<initials>.json) is the master record of ratings, categories and comments. Any sorted photo
    whose XMP block doesn't match it yet (a phone sent a new copy, for example a turned photo, or the Photo Review page
@@ -783,7 +819,7 @@ async function run() {
   if (C.running) return;
   C.running = true; C.paused = false; C.t0 = Date.now(); showButtons();
   $('#log').innerHTML = ''; progress(0); detail('');
-  LEDGERS.clear();
+  LEDGERS.clear(); R0.photoGaps = 0;
   const R = { sorted: [], sortedBefore: 0, sortNotes: [], roots: new Set(), added: 0, same: 0, filled: 0, turned: 0, olderTurn: 0, conflicts: [], failed: [], sheetNotes: [], removedSheets: 0 };
   const known = new Map();      // "<project folder>/Photos/…/name" -> size, checked or written in this run
   let finishedOk = false;
@@ -838,6 +874,7 @@ async function run() {
       if (extra.length) log(`  Other photos (not for a unit, in Unsorted\\Renamed): ${extra.length}`);
       const n = await receipt(projDir, root, [...files.filter(f => !removed.has(f)), ...extra]);
       log(`  Photos in the folder: ${n}`);
+      try { await photoCheck(projDir, sheets, files.filter(f => !removed.has(f))); } catch (e) { log('  Photo check couldn’t run: ' + e.message, 'warn'); }
       const empty = files.filter(f => !f.size && !removed.has(f));
       if (empty.length) { log(`  ${empty.length} empty file(s), left by a copy that was cut off. Put the ZIPs they came from in the ZIP folder and click Combine: they’re filled in. Until then the phones keep those photos.`, 'warn'); empty.slice(0, 20).forEach(f => log('    ' + f.rel, 'warn')); }
     }
@@ -846,6 +883,7 @@ async function run() {
     if (R.filled) log(`${R.filled} empty file(s) left by an earlier copy that was cut off were filled in.`, 'ok');
     if (R.turned) log(`${R.turned} photo(s) turned in the app replaced their earlier copy.`, 'ok');
     if (R.olderTurn) log(`${R.olderTurn} older cop${R.olderTurn === 1 ? 'y' : 'ies'} of photos since turned in the app were skipped (the newer copy is already there).`, 'ok');
+    if (R0.photoGaps) log(`${R0.photoGaps} inspector-day(s) have photos not in the project folder yet: see “Photo check” above.`, 'warn');
     if (R.sorted.length) log(`${R.sorted.length} photo(s) filed under the wrong component were moved into the folder of the component they prove (see above).`, 'ok');
     if (R.sortNotes.length) { log('Sort check:', 'warn'); R.sortNotes.forEach(c => log('  ' + c, 'warn')); }
     if (R.conflicts.length) { log(`${R.conflicts.length} file(s) had the same name as a different file already there. Both were kept:`, 'warn'); R.conflicts.forEach(c => log('  ' + c, 'warn')); }
