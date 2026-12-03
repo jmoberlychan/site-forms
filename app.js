@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.2';
+const APP_VERSION = '1.18.3';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -4390,7 +4390,7 @@ function checkExports() {
 async function runCheck(files, full) {
   const proj = S.project, num = safeName(proj.number);
   const byName = new Map(S.photos.map(p => [p.name, p]));
-  const found = new Set(), bad = [], notes = [];
+  const found = new Set(), bad = [], notes = [], where = new Map();   // photo id -> paths it was found at (inside the project folder)
   let other = 0, nPh = 0;
   try {
     for (let i = 0; i < files.length; i++) {
@@ -4401,7 +4401,9 @@ async function runCheck(files, full) {
       const ents = idx.filter(x => /\/(Photos|Unsorted\/Renamed)\//.test(x.name) && !x.name.endsWith('/'));
       for (let k = 0; k < ents.length; k++) {
         const en = ents[k], base = en.name.split('/').pop(), ph = byName.get(base);
-        if (!ph || found.has(ph.id)) continue;
+        if (!ph) continue;
+        const rel = en.name.slice(en.name.indexOf('/') + 1);
+        if (found.has(ph.id)) { if (en.crc === (ph.crc >>> 0)) where.get(ph.id).push(rel); continue; }
         const size = ph.crcSize != null ? ph.crcSize : ph.size;
         if (ph.crc == null || en.crc !== (ph.crc >>> 0) || en.usize !== size) { bad.push({ ph, why: 'different from the copy on this phone', zip: f.name }); continue; }
         if (full) {
@@ -4410,11 +4412,19 @@ async function runCheck(files, full) {
           if (c === -1) { bad.push({ ph, why: 'cut off in the ZIP', zip: f.name }); continue; }
           if (c != null && c !== en.crc) { bad.push({ ph, why: 'damaged in the ZIP', zip: f.name }); continue; }
         }
-        found.add(ph.id); nPh++;
+        found.add(ph.id); where.set(ph.id, [rel]); nPh++;
       }
     }
     const now = Date.now(); let newly = 0;
-    for (const ph of S.photos) if (found.has(ph.id)) { if (!zipChecked(ph)) newly++; ph.chk = { crc: ph.crc, size: ph.crcSize != null ? ph.crcSize : ph.size, t: now }; await savePhotoMeta(ph); }
+    for (const ph of S.photos) if (found.has(ph.id)) {
+      if (!zipChecked(ph)) newly++; ph.chk = { crc: ph.crc, size: ph.crcSize != null ? ph.crcSize : ph.size, t: now };
+      // found intact in a saved ZIP = exported: the sorted copy if it's in the folder the photo belongs in now,
+      // the unsorted copies if it's in Unsorted\Renamed (a sorted copy in a folder it has since left still needs exporting)
+      const at = where.get(ph.id) || [];
+      if (!ph.other && !ph.exp.r && at.includes(pathNow(ph))) { ph.exp.r = now; ph.expPath = pathNow(ph); }
+      if (!ph.exp.o && at.some(x => x.startsWith('Unsorted/Renamed/'))) ph.exp.o = now;
+      await savePhotoMeta(ph);
+    }
     // bad copies of photos that turned up fine in another ZIP don't matter
     const badNow = bad.filter(b => !found.has(b.ph.id) && !zipChecked(b.ph));
     busy(null);
