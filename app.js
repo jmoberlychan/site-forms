@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.0';
+const APP_VERSION = '1.18.1';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -11,6 +11,8 @@ const generalId = comp => GENERAL + '::' + comp;
 /* ================= IndexedDB ================= */
 let dbp = null;
 // 1.14.0: test mode. A test phone keeps all its data in its own storage, completely separate from the real one.
+// 1.18.1: the built-in camera is only offered on test phones (Test mode); real projects always use the iPhone camera
+const CAM_OK = () => !!TEST_PHONE;
 const TEST_PHONE = (() => { try { const v = localStorage.getItem('sd-test-phone') || ''; return /^[A-F]$/.test(v) ? v : ''; } catch (_) { return ''; } })();
 const DB_NAME = TEST_PHONE ? 'site-defects-test-' + TEST_PHONE : 'site-defects';
 function db() {
@@ -1285,7 +1287,7 @@ function capture(defectId, continuing) {
   if (!requireContext()) return;
   if (storageBlocked()) return;
   if (!continuing || !batch) batch = { defectId: defectId || null, photos: [] };
-  if (S.settings.camera === 'builtin' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) { openCamera(); return; }
+  if (CAM_OK() && S.settings.camera === 'builtin' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) { openCamera(); return; }
   dropWarm(); geoStart();
   pendingCapture = { defectId: batch.defectId };
   const inp = $('#cam-input'); inp.value = ''; watchPicker(inp); inp.click();
@@ -4113,7 +4115,7 @@ function openMenu() {
     body: `<ul class="list">
       <li><button id="m-proj"><span>Projects<span class="sub">${S.projects.length} on this phone · switch, import, update lists</span></span><span class="meta">›</span></button></li>
       <li><button id="m-miss"${miss ? ' class="alert"' : ''}><span>Defective conditions missing photos<span class="sub">${miss ? miss + ' condition' + (miss > 1 ? 's' : '') + ' marked 1 with no photo linked' : 'Every defective condition has a photo'}</span></span><span class="meta">›</span></button></li>
-      <li><button id="m-cam" role="switch" aria-checked="${S.settings.camera === 'builtin'}"><span>Built-in camera<span class="sub" id="m-cam-sub">${camLine()}</span></span><span class="switch" aria-hidden="true"></span></button></li>
+      ${CAM_OK() ? `<li><button id="m-cam" role="switch" aria-checked="${S.settings.camera === 'builtin'}"><span>Built-in camera (test phones only)<span class="sub" id="m-cam-sub">${camLine()}</span></span><span class="switch" aria-hidden="true"></span></button></li>` : ''}
       <li><button id="m-lib"><span>Add photos &amp; videos from library<span class="sub">Import photos or videos you took with the Camera app into ${esc(S.project.state.unit || 'the current unit')}</span></span><span class="meta">›</span></button></li>
       <li><button id="m-other"><span>Other photos<span class="sub">${(n => n ? n + ' · ' : '')(S.photos.filter(x => x.other).length)}Not for any unit (weather, receipts…): numbered, exported in Unsorted only</span></span><span class="meta">›</span></button></li>
       <li><button id="m-lists"><span>Edit lists<span class="sub">Add units, components and conditions · delete ones added on site</span></span><span class="meta">›</span></button></li>
@@ -4128,7 +4130,7 @@ function openMenu() {
       $('#m-other', el).onclick = () => { close(); otherSheet(); };
       $('#m-lists', el).onclick = () => { close(); editListsSheet(); };
       // a switch: the menu stays open and shows which camera is in use
-      $('#m-cam', el).onclick = async () => {
+      if ($('#m-cam', el)) $('#m-cam', el).onclick = async () => {
         S.settings.camera = S.settings.camera === 'builtin' ? 'native' : 'builtin'; await saveSettings();
         $('#m-cam', el).setAttribute('aria-checked', S.settings.camera === 'builtin'); $('#m-cam-sub', el).textContent = camLine();
       };
@@ -4182,18 +4184,18 @@ async function openSettings() {
     title: 'Settings',
     body: `<div class="field"><label for="s-ini">Your initials</label><input id="s-ini" value="${esc(S.settings.initials)}" maxlength="5" autocapitalize="characters"><span class="hint">Used in new photo names. Existing photos keep their names.</span></div>
       <label class="check toggle-row"><input type="checkbox" id="s-lockzoom"><span>Lock screen zoom<span class="hint">Stops pinch and double-tap from zooming the screen in or out. Turn off if you need to zoom the screen. The camera’s own zoom always works.</span></span></label>
-      <div class="field"><label for="s-cam">Camera</label><select id="s-cam">
+      ${CAM_OK() ? `<div class="field"><label for="s-cam">Camera (test phones only)</label><select id="s-cam">
         <option value="native">iPhone camera (full photo quality)</option><option value="builtin">Built-in camera (rapid shots, sharper video)</option></select>
-        <span class="hint">Built-in camera: keep tapping the shutter with no “Use Photo” step. Photos are limited to the camera feed’s resolution (about 8 MP); video is recorded at the quality below.</span></div>
+        <span class="hint">Built-in camera: keep tapping the shutter with no “Use Photo” step. Photos are limited to the camera feed’s resolution (about 8 MP); video is recorded at the quality below.</span></div>` : ''}
       <div class="section-h">Test mode</div>
       <p class="note">${TEST_PHONE ? `This is <b>test phone ${TEST_PHONE}</b>: test data only, kept apart from your real projects and photos.` : 'Try out exporting and combining with lots of made-up data, kept completely apart from your real projects and photos.'}</p>
       <button class="btn ghost" id="s-test" style="width:100%">${TEST_PHONE ? 'Test mode…' : 'Open test mode…'}</button>
       <div class="kv"><span>Photo check (stored copies)</span><span>${S.photos.filter(x => !x.removed && !isVideo(x) && x.crcV).length} of ${S.photos.filter(x => !x.removed && !isVideo(x)).length} checked${S.photos.some(x => x.crcWas != null) ? ` · <b class="warn">${S.photos.filter(x => x.crcWas != null).length} changed in storage (exported correctly from 1.13.1)</b>` : ''}</span></div>
       <div class="field"><label>Photo location</label><p class="note" style="margin:0">${GEO.err === 'denied' ? '<b class="warn">Off — photos don’t record where they were taken.</b> To turn it on: iPhone Settings → Privacy &amp; Security → Location Services → <b>Safari Websites</b> → <b>While Using the App</b>, with <b>Precise Location</b> on. Then close Site Defects (swipe it away) and open it again.' : GEO.fix ? `On · last reading ±${Math.round(GEO.fix.acc)} m, ${fmtTime(GEO.fix.t)}. Each photo records where it was taken.` : 'Each photo records where it was taken. The iPhone asks for permission the first time you take a photo: choose <b>Allow While Using App</b>.'}</p></div>
       <div class="field"><label for="s-model">This iPhone’s model (optional)</label><input id="s-model" value="${esc(S.settings.deviceModel || '')}" placeholder="e.g. iPhone 17 Pro" maxlength="40"><span class="hint">Written into each new photo’s details as the camera model. iOS doesn’t tell web apps which iPhone they’re on, so photos say just “iPhone” unless this is filled in (photos from the iPhone camera or ＋ Library keep the model iOS recorded).</span></div>
-      <label class="check toggle-row"><input type="checkbox" id="s-camzoom"><span>Built-in camera keeps its zoom<span class="hint">On: the camera opens at the zoom you last used. Off: it always opens at 1×, like the iPhone Camera app.</span></span></label>
+      ${CAM_OK() ? `<label class="check toggle-row"><input type="checkbox" id="s-camzoom"><span>Built-in camera keeps its zoom<span class="hint">On: the camera opens at the zoom you last used. Off: it always opens at 1×, like the iPhone Camera app.</span></span></label>
       <div class="field"><label for="s-vq">Built-in camera video quality</label><select id="s-vq">
-        <option value="1080">1080p · about 90 MB per minute</option><option value="4k">4K · about 190 MB per minute</option></select></div>
+        <option value="1080">1080p · about 90 MB per minute</option><option value="4k">4K · about 190 MB per minute</option></select></div>` : ''}
       <div class="field"><label for="s-max">Photo size</label><select id="s-max">
         <option value="0">Full resolution (largest files)</option><option value="3000">Large · 3000 px</option><option value="2000">Medium · 2000 px (about ¼ the storage)</option></select>
         <span class="hint">Applies to new photos (videos are always kept as recorded), to both the original and the renamed copy. The phone stores each photo once; the two copies are made when you export.</span></div>
@@ -4226,11 +4228,11 @@ async function openSettings() {
         await txDone(t); busy(null); close(); render(); toast(`Removed ${freeable.length} photos · ${mb(freeMB)} freed`);
       };
       $('#s-max', el).value = String(S.settings.photoMax || 0);
-      $('#s-cam', el).value = S.settings.camera || 'native';
+      if ($('#s-cam', el)) $('#s-cam', el).value = S.settings.camera || 'native';
       $('#s-lockzoom', el).checked = S.settings.lockZoom !== false;
-      $('#s-camzoom', el).checked = !!S.settings.camZoomKeep;
+      if ($('#s-camzoom', el)) $('#s-camzoom', el).checked = !!S.settings.camZoomKeep;
       $('#s-lockzoom', el).onchange = e => applyZoomLock(e.target.checked);   // takes effect straight away (saved with Save)
-      $('#s-vq', el).value = S.settings.vidQ || '1080';
+      if ($('#s-vq', el)) $('#s-vq', el).value = S.settings.vidQ || '1080';
       $('#s-part', el).value = String(S.settings.partMB || 2048);
       $('#s-keep', el).value = String(S.settings.keepDays ?? 3);
       $('#s-rcv', el).onclick = () => { close(); loadReceipt(); };
@@ -4238,7 +4240,7 @@ async function openSettings() {
       $('#s-save', el).onclick = async () => {
         const v = $('#s-ini', el).value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
         if (!v) { toast('Initials can’t be empty'); return; }
-        S.settings.initials = v; S.settings.photoMax = +$('#s-max', el).value; S.settings.camera = $('#s-cam', el).value; S.settings.lockZoom = $('#s-lockzoom', el).checked; S.settings.camZoomKeep = $('#s-camzoom', el).checked; S.settings.deviceModel = $('#s-model', el).value.trim(); S.settings.vidQ = $('#s-vq', el).value; S.settings.partMB = +$('#s-part', el).value; S.settings.keepDays = +$('#s-keep', el).value;
+        S.settings.initials = v; S.settings.photoMax = +$('#s-max', el).value; if ($('#s-cam', el)) S.settings.camera = $('#s-cam', el).value; S.settings.lockZoom = $('#s-lockzoom', el).checked; if ($('#s-camzoom', el)) S.settings.camZoomKeep = $('#s-camzoom', el).checked; S.settings.deviceModel = $('#s-model', el).value.trim(); if ($('#s-vq', el)) S.settings.vidQ = $('#s-vq', el).value; S.settings.partMB = +$('#s-part', el).value; S.settings.keepDays = +$('#s-keep', el).value;
         await saveSettings(); close(); render(); toast('Settings saved'); autoClean();
       };
     }
@@ -4297,6 +4299,29 @@ async function workbookBlob() {
 const COPY_LABEL = { r: 'sorted, renamed', o: 'unsorted, original names + renamed', b: 'sorted + unsorted' };
 const COPY_MULT = { r: 1, o: 2, b: 3 };
 function needsExport(ph, copies) { if (ph.other) return !ph.exp.o; return copies === 'r' ? !ph.exp.r : copies === 'o' ? !ph.exp.o : (!ph.exp.r || !ph.exp.o); }
+// 1.18.1: photos taken each day on this phone, so the inspector can check that the export got all of them.
+// A photo counts as exported once a ZIP with it was saved ("Did it save?" → Yes) and nothing has changed since.
+function dayCountsHTML() {
+  const days = new Map();
+  for (const ph of S.photos) {
+    const k = nameDayOf(ph) + '|' + ph.initials; let d = days.get(k);
+    if (!d) days.set(k, d = { day: nameDayOf(ph), ini: ph.initials, n: 0, vid: 0, other: 0, lo: Infinity, hi: 0, todo: 0 });
+    d.n++; if (isVideo(ph)) d.vid++; if (ph.other) d.other++;
+    if (ph.seq) { d.lo = Math.min(d.lo, ph.seq); d.hi = Math.max(d.hi, ph.seq); }
+    if (!ph.removed && needsExport(ph, 'r') && needsExport(ph, 'o')) d.todo++;
+  }
+  if (!days.size) return '';
+  const dayTxt = k => new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6)).toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
+  const rows = [...days.values()].sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.ini < b.ini ? -1 : 1).map(d => {
+    const what = `${d.n - d.vid} photo${d.n - d.vid === 1 ? '' : 's'}${d.vid ? ` + ${d.vid} video${d.vid === 1 ? '' : 's'}` : ''}`;
+    const nums = d.hi ? `${esc(d.ini)} ${pad(d.lo, 4)}–${pad(d.hi, 4)}` : esc(d.ini);
+    const gap = d.hi && d.hi - d.lo + 1 !== d.n ? ` <b class="warn">(${d.hi - d.lo + 1 - d.n} number${d.hi - d.lo + 1 - d.n === 1 ? '' : 's'} missing)</b>` : '';
+    return `<tr><td>${dayTxt(d.day)}</td><td>${nums}${gap}</td><td style="text-align:right">${what}</td><td>${d.todo ? `<b class="warn">${d.todo} not exported</b>` : '✓ all exported'}</td></tr>`;
+  }).join('');
+  return `<div class="section-h">Photos taken, by day</div>
+    <table class="daycount" style="width:100%;border-collapse:collapse;font-size:13px">${rows}</table>
+    <p class="note" style="margin-top:4px">Compare with the PC: each day's photos are numbered without gaps, so the last number is the day's total (videos and other photos included).</p>`;
+}
 function openExport() {
   if (!S.project) return;
   const onPhone = S.photos.filter(hasBlob);
@@ -4311,6 +4336,7 @@ function openExport() {
     body: `<div class="kv"><span>Defective (1)</span><span>${c1}</span><span>Observed (1 + 0)</span><span>${c1 + c0}</span>
         <span>NA / NR</span><span>${vals.filter(o => o.value === 'NA').length} / ${vals.filter(o => o.value === 'NR').length}</span>
         <span>Photos on this phone</span><span>${onPhone.length}</span>${removed ? `<span>Removed after export</span><span>${removed}</span>` : ''}</div>
+      ${dayCountsHTML()}
       ${missing ? `<button class="warn warn-link" id="x-missing">${missing} defective condition${missing > 1 ? 's have' : ' has'} no photo linked. <u>Show ${missing > 1 ? 'them' : 'it'}</u> ›</button>` : ''}
       <div class="section-h">What to export</div>${seg('what', [['both', 'Spreadsheet + photos'], ['photos', 'Photos only'], ['xls', 'Spreadsheet only']])}
       <div id="x-photo-opts">
