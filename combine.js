@@ -256,6 +256,19 @@ async function writeBlob(dir, name, blob) {
 }
 // one photo (or index file) from a ZIP. Never overwrites: same name and size = already there; same name, different
 // file = kept as "name (2)". Sizes checked or written in this run go into `known`, so the folder check needn't ask again.
+/* 1.18.0: the Photo Review page writes ratings, categories and comments into the sorted photos (their XMP block only),
+   which changes their size. Each such photo's original size is kept in the project's ledger (Review\_photo-meta), so
+   Combine still recognises it as the same photo: a ZIP bringing the unchanged photo is skipped (the copy with the
+   review metadata stays), duplicates are tidied, and the receipt reports the original size the phones check against. */
+const LEDGERS = new Map();   // project root -> Map(photo name -> { orig, size, hash, t })
+async function ledgerFor(root) {
+  if (!LEDGERS.has(root)) {
+    let L = new Map();
+    try { L = await PhotoMeta.readLedger(await (await H.dest.getDirectoryHandle(root)).getDirectoryHandle('Review')); } catch (_) {}
+    LEDGERS.set(root, L);
+  }
+  return LEDGERS.get(root);
+}
 async function copyEntry(j, i, F, known, R) {
   const en = j.ents[i], base = en.base;
   if (bit(j.bits, i)) {
@@ -270,7 +283,7 @@ async function copyEntry(j, i, F, known, R) {
     const sz = await sizeOf(rec);
     if (F.names.get(cand) !== rec) continue;                             // changed while waiting: look again
     if (sz < 0) { F.names.delete(cand); continue; }
-    if (sz === en.usize) { known.set(F.rel + '/' + cand, sz); markDone(j, i); R.same++; return; }
+    if (sz === en.usize || (sz > 0 && PhotoMeta.origSize(await ledgerFor(F.rel.split('/')[0]), cand, sz) === en.usize)) { known.set(F.rel + '/' + cand, sz); markDone(j, i); R.same++; return; }
     // an empty file is what an interrupted copy leaves (the browser creates the file before writing into it):
     // there's no photo in it to lose, so it's filled in rather than kept beside a "(2)" copy
     if (sz === 0) { target = cand; R.filled++; break; }
@@ -278,7 +291,7 @@ async function copyEntry(j, i, F, known, R) {
     if (/\.jpe?g$/i.test(base)) {
       const pick = await turnedPick(j, en, F, cand);
       if (pick === 'older') { known.set(F.rel + '/' + cand, sz); markDone(j, i); R.olderTurn++; return; }
-      if (pick === 'newer') { target = cand; R.turned++; break; }
+      if (pick === 'newer') { target = cand; R.turned++; break; }   // review metadata, if any, is written into the new copy later in the run
     }
     k++;
   }
@@ -460,6 +473,7 @@ async function previousReceiptCount(projDir, root) {
   return 0;
 }
 async function scanPhotos(projDir, root, known) {
+  const L = await ledgerFor(root);
   let photosDir = null; try { photosDir = await projDir.getDirectoryHandle('Photos'); } catch (_) { return []; }
   const files = [], lim = limiter(8), rel0 = root + '/Photos';
   async function walk(dir, rel) {
@@ -469,7 +483,7 @@ async function scanPhotos(projDir, root, known) {
       if (h.kind === 'directory') return walk(h, rel + '/' + name);
       const k = known.get(rel0 + rel.slice('Photos'.length) + '/' + name);
       const size = k != null ? k : await lim(() => withConn(async () => { try { return (await h.getFile()).size; } catch (e) { if (e.name === 'NotFoundError') return -1; throw e; } }, rel + '/' + name));
-      if (size >= 0) files.push({ dir, rel: rel + '/' + name, name, size });
+      if (size >= 0) files.push({ dir, rel: rel + '/' + name, name, size, osize: PhotoMeta.origSize(L, name, size) });
       P.done++; P.work++;
     }));
   }
@@ -530,15 +544,45 @@ async function tidyPhotos(projDir, sheets, files, R, fixes) {
   for (const [name, list] of copies) {
     if (list.length < 2) continue;
     const L = latest.get(name);
-    const keep = list.find(c => c.rel === L.path && c.size === L.size);
+    const keep = list.find(c => c.rel === L.path && c.osize === L.size);
     if (!keep) continue;                                            // the right copy isn't here yet: leave everything
     for (const c of list) {
-      if (c === keep || c.size !== keep.size) continue;
+      if (c === keep || c.osize !== keep.osize) continue;
       try { await withConn(() => c.dir.removeEntry(name), c.rel); removed.add(c); log(`  Tidied: ${c.rel} (now in ${L.path.replace(/\/[^/]+$/, '')})`); }
       catch (e) { R.failed.push(`${c.rel} (old copy not removed: ${e.message})`); }
     }
   }
   return removed;
+}
+
+/* ---------------- step B5: review metadata in the sorted photos (1.18.0) ----------------
+   The review log (Review\<initials>.json) is the master record of ratings, categories and comments. Any sorted photo
+   whose XMP block doesn't match it yet (a phone sent a new copy, for example a turned photo, or the Photo Review page
+   was closed before it finished) is brought up to date here. Unsorted photos are never touched. */
+async function reviewMeta(projDir, root, files, known, R) {
+  let rd = null; try { rd = await projDir.getDirectoryHandle('Review'); } catch (_) { return; }
+  const events = [];
+  for await (const [n, h] of rd.entries()) {
+    if (h.kind !== 'file' || !/\.json$/i.test(n) || n === 'roles.json') continue;
+    try { const j = JSON.parse(await (await h.getFile()).text()); if (j && j.type === 'site-defects-review') events.push(...(j.events || [])); } catch (_) {}
+  }
+  if (!events.length) return;
+  const st = PhotoMeta.stateFrom(events), L = await ledgerFor(root), byName = new Map(files.map(f => [f.name, f]));
+  const names = new Set([...st.rate.keys(), ...st.cats.keys(), ...st.cmts.keys()]);
+  const done = {}; let n = 0, failed = 0;
+  for (const name of names) {
+    const f = byName.get(name); if (!f || !/\.jpe?g$/i.test(name)) continue;
+    const w = PhotoMeta.wantedFor(st, name), e = L.get(name);
+    try {
+      const h = await withConn(() => f.dir.getFileHandle(name), f.rel);
+      const size = (await withConn(() => h.getFile(), f.rel)).size;
+      if (e && e.size === size && e.hash === w.hash) continue;                 // already up to date
+      if (!e && !PhotoMeta.hasAny(w)) continue;
+      const r = await withConn(() => PhotoMeta.stampFile(h, w), f.rel);
+      if (r) { done[name] = r; L.set(name, r); f.size = r.size; f.osize = r.orig; known.set(root + '/' + f.rel, r.size); n++; }
+    } catch (err) { failed++; R.failed.push(`${f.rel} (review metadata not written: ${err.message})`); }
+  }
+  if (n) { await withConn(() => PhotoMeta.writeLedger(rd, 'Combine', done), 'the review ledger'); log(`  Review ratings, categories and comments written into ${n} photo${n > 1 ? 's' : ''}.`, 'ok'); }
 }
 
 /* ---------------- step B4: every photo in its component's folder (1.17.2) ----------------
@@ -602,7 +646,7 @@ async function fixFiling(projDir, root, sheets, files, known, R) {
     try {
       if (dst && dst.size) {
         if (!src) { R.sortedBefore++; continue; }                     // moved by an earlier run: only the links need correcting
-        if (src.size !== dst.size) { R.sortNotes.push(`${fx.from}: a different file with the same name is already in ${where}; both were left.`); continue; }
+        if (src.osize !== dst.osize) { R.sortNotes.push(`${fx.from}: a different file with the same name is already in ${where}; both were left.`); continue; }
         await withConn(() => src.dir.removeEntry(name), src.rel); files.splice(files.indexOf(src), 1);
         R.sorted.push(`${name}  →  ${where}`); log(`    ${name}: ${fx.from.replace(/\/[^/]+$/, '').replace(/\//g, '\\')} → ${where}`);
         continue;
@@ -612,7 +656,7 @@ async function fixFiling(projDir, root, sheets, files, known, R) {
       const blob = await withConn(async () => (await (await src.dir.getFileHandle(name)).getFile()), src.rel);
       await withConn(() => writeBlob(dir, name, blob), fx.to);   // checks the size of the copy
       await withConn(() => src.dir.removeEntry(name), src.rel);
-      const i = files.indexOf(src); files[i] = { dir, rel: fx.to, name, size: blob.size };
+      const i = files.indexOf(src); files[i] = { dir, rel: fx.to, name, size: blob.size, osize: src.osize };
       known.set(root + '/' + fx.to, blob.size);
       R.sorted.push(`${name}  →  ${where}`); log(`    ${name}: ${fx.from.replace(/\/[^/]+$/, '').replace(/\//g, '\\')} → ${where}`);
     } catch (e) { R.sortNotes.push(`${name} couldn't be moved to ${where} (${e.message}). It's left where it was; click Combine again to retry.`); fixes.delete(name); }
@@ -719,7 +763,7 @@ function buildCombinedModel(sheets, resolutions, now) {
 /* ---------------- step D: receipt ---------------- */
 async function receipt(projDir, root, files) {
   const now = Date.now();
-  const body = JSON.stringify({ type: 'site-defects-receipt', version: 1, root, created: new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19), computer: 'Combine page', files: files.map(f => ({ p: f.rel, s: f.size })) });
+  const body = JSON.stringify({ type: 'site-defects-receipt', version: 1, root, created: new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19), computer: 'Combine page', files: files.map(f => ({ p: f.rel, s: f.osize != null ? f.osize : f.size })) });
   const rname = `${root.replace(/ Inspection$/, '')} receipt ${stamp(now)}.json`;
   const blob = new Blob([body], { type: 'application/json' });
   async function put(dir, label) {
@@ -739,6 +783,7 @@ async function run() {
   if (C.running) return;
   C.running = true; C.paused = false; C.t0 = Date.now(); showButtons();
   $('#log').innerHTML = ''; progress(0); detail('');
+  LEDGERS.clear();
   const R = { sorted: [], sortedBefore: 0, sortNotes: [], roots: new Set(), added: 0, same: 0, filled: 0, turned: 0, olderTurn: 0, conflicts: [], failed: [], sheetNotes: [], removedSheets: 0 };
   const known = new Map();      // "<project folder>/Photos/…/name" -> size, checked or written in this run
   let finishedOk = false;
@@ -765,6 +810,7 @@ async function run() {
       const fixes = await fixFiling(projDir, root, sheets, files, known, R);
       const removed = await tidyPhotos(projDir, sheets, files, R, fixes);
       if (removed.size) log(`  Removed ${removed.size} old cop${removed.size === 1 ? 'y' : 'ies'} of photos that changed folder, so each photo is in one folder.`);
+      await reviewMeta(projDir, root, files.filter(f => !removed.has(f)), known, R);
       phase({ step: `Step ${steps} of ${steps}: building the combined spreadsheet`, label: root + ' (usually a minute or two)', kind: 'files' });
       await sleep(50);   // let the page show the step before the work starts
       const usable = sheets.filter(s => s.data);
