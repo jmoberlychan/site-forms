@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.5';
+const APP_VERSION = '1.18.6';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -329,7 +329,7 @@ function findHeader(rows, tests) {
   }
   return null;
 }
-// Project numbers are ######.## (or ######.##-XXXX). Excel often stores 267180.00 as the number 267180: put the .00 back.
+// Project numbers are ######.## (or ######.##-XXXX). Excel often stores ######.00 as the number ######: put the .00 back.
 const PROJ_RE = /^\d{6}\.\d{2}(-[A-Za-z0-9]{4})?$/;
 function fixProjNum(t) { return /^\d{6}(\.\d{1,2})?$/.test(t) ? Number(t).toFixed(2) : t; }
 function parseWorkbook(wb, fileName) {
@@ -566,8 +566,8 @@ function confirmImport(parsed) {
     title: existing ? 'Update project lists' : 'New project',
     body: `
       <div class="field"><label for="pnum">Project number</label>
-        <input id="pnum" value="${esc(parsed.number)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 267180.00">
-        <span class="hint">Used at the start of every photo name. Format: 267180.00, or 267180.00-RENO.</span>
+        <input id="pnum" value="${esc(parsed.number)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. ######.00">
+        <span class="hint">Used at the start of every photo name. Format: ######.00, or ######.00-XXXX.</span>
         <span class="hint warn" id="pnum-warn" hidden>This doesn’t look like ######.## or ######.##-XXXX. You can still use it.</span></div>
       <div class="field"><label for="pname">Project name (optional)</label><input id="pname" value="${esc(parsed.name || (existing && existing.name) || '')}"></div>
       <div class="kv"><span>Units</span><span>${parsed.units.length}</span><span>On the schedule</span><span>${nSched || 'None'}</span>${byB ? `<span>Buildings</span><span>${parsed.buildings.length}</span>` : ''}<span>Roofs recorded</span><span>${byB ? 'By building' : 'By unit'}</span><span>Components</span><span>${parsed.components.length}</span><span>Defect conditions</span><span>${parsed.defects.length}</span></div>
@@ -994,7 +994,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       const nameT = f._nameAt || takenAt;   // 1.16.0: a library photo can be named by the day it was taken, or a day typed in
       const dk = dateKey(nameT);
       const seq = await nextSeq(initials, dk);
-      const name = `${safeName(S.project.number)} ${isoDay(nameT)} ${safeName(initials)} ${pad(seq, 4)}.${ext}`;   // 267180.00 2026-10-29 JJM 0001.jpg
+      const name = `${safeName(S.project.number)} ${isoDay(nameT)} ${safeName(initials)} ${pad(seq, 4)}.${ext}`;   // ######.00 2026-10-29 JJM 0001.jpg
       // Original name: the camera/library file name when there is a real one, otherwise a camera-style IMG_ name.
       let orig = String(f.name || '').trim();
       if (!orig || /^(image|photo|img|capture|video|trim\.[\w-]+)(\s*\(\d+\))?\.\w+$/i.test(orig)) orig = genericOrigName(takenAt, ext);
@@ -4578,7 +4578,7 @@ async function exportRun({ photos, copies, withXls }) {
   // 1.14.0: the time in the name has seconds, so two exports in the same minute can't replace each other in Files
   const t0 = Date.now(), hhmm = pad(new Date(t0).getHours(), 2) + pad(new Date(t0).getMinutes(), 2) + pad(new Date(t0).getSeconds(), 2);
   const jobs = parts.map((ph, i) => ({ photos: ph, idx: i, total: parts.length,
-    // 267180.00 2026-10-29 JJM Export 121503 part 1 of 3.zip
+    // ######.00 2026-10-29 JJM Export 121503 part 1 of 3.zip
     name: `${safeName(p.number)} ${isoDay(t0)} ${safeName(S.settings.initials || 'XX')} ${kind} ${hhmm}${parts.length > 1 ? ` part ${i + 1} of ${parts.length}` : ''}.zip` }));
   const xcrc = xblob ? await crcOfBlob(xblob) : 0, now = Date.now();
   shareStep(jobs.map(j => ({ lazy: async () => {
@@ -4735,10 +4735,10 @@ function shareStep(steps) {
 /* ================= Template + demo ================= */
 function templateWorkbook() {
   const wb = XLSX.utils.book_new();
-  const proj = XLSX.utils.aoa_to_sheet([['Project Number', '267180.00'], ['Project Name', 'Example Condominiums'], ['Roofs', 'By unit'], [], ['Fill in the Units and Defects sheets, then import this file in the app.'], ['Schedule column: the visit day and time (e.g. Mon 11/16 8:00 AM, or an Excel date and time), or a number (1, 2, 3…). Scheduled units come first, earliest first, and the app shows the day and time. Leave it blank for units not on the schedule.'],
+  const proj = XLSX.utils.aoa_to_sheet([['Project Number', '######.00'], ['Project Name', 'Example Condominiums'], ['Roofs', 'By unit'], [], ['Fill in the Units and Defects sheets, then import this file in the app.'], ['Schedule column: the visit day and time (e.g. Mon 11/16 8:00 AM, or an Excel date and time), or a number (1, 2, 3…). Scheduled units come first, earliest first, and the app shows the day and time. Leave it blank for units not on the schedule.'],
     ['Roofs: “By unit” records the Roof component at each unit. “By building” records it at buildings instead: list the buildings on the Buildings sheet (in the order to show them). Units then don’t offer Roof, and buildings offer only Roof.']]);
   proj['!cols'] = [{ wch: 18 }, { wch: 40 }];
-  proj.B1.z = '@';   // text, so Excel keeps 267180.00 instead of turning it into 267180
+  proj.B1.z = '@';   // text, so Excel keeps ######.00 instead of turning it into ######
   const units = XLSX.utils.aoa_to_sheet([['Unit', 'Address', 'Schedule'], ['101', '1200 Example Way #101', ''], ['102', '1200 Example Way #102', 2], ['103', '1200 Example Way #103', ''], ['201', '1200 Example Way #201', 1], ['202', '1200 Example Way #202', ''], ['203', '1200 Example Way #203', 3]]);
   units['!cols'] = [{ wch: 10 }, { wch: 32 }, { wch: 10 }];
   const defects = XLSX.utils.aoa_to_sheet([['Component', 'Code', 'Defect', 'Answer', 'Choices', 'Units', 'Multiple'], ...DEMO_DEFECTS,

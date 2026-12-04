@@ -171,7 +171,7 @@ foreach ($root in $projects) {
 
   $groups = @{}
   foreach ($x in @(Get-ChildItem -LiteralPath $dir -Filter '*Defects*.xlsx' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '~$*' })) {
-    # new names: "267180.00 2026-10-29 JJM Defects.xlsx"; older: "24-118_Defects_JM_20261029-113000.xlsx"
+    # new names: "######.00 2026-10-29 JJM Defects.xlsx"; older: "##-###_Defects_JM_20261029-113000.xlsx"
     $m = [regex]::Match($x.Name, '^.+ \d{4}-\d{2}-\d{2} ([A-Za-z0-9]+) Defects(?: \(\d+\))?\.xlsx$')
     if (-not $m.Success) { $m = [regex]::Match($x.Name, '_Defects_(?:([A-Za-z0-9]+)_)?\d{8}-\d{4,6}(?: \(\d+\))?\.xlsx$') }
     if (-not $m.Success) { continue }
