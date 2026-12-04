@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.4';
+const APP_VERSION = '1.18.5';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -3250,7 +3250,7 @@ function otherSheet() {
           const r = await movePhotosToUnit(ps, to);
           sel.clear(); draw(el); render();
           if (r.moved) toast(`Moved ${r.moved} photo${r.moved > 1 ? 's' : ''} to ${kindWord(to).toLowerCase()} ${to}: they’re in its Unlinked photos`);
-          if (r.removed) alertSheet('Some photos stayed here', `${r.removed} photo${r.removed > 1 ? 's were' : ' was'} already cleared from this phone after the PC confirmed ${r.removed > 1 ? 'them' : 'it'}, so ${r.removed > 1 ? 'they stay' : 'it stays'} with the other photos.`);
+          if (r.removed) alertSheet('Some photos stayed here', `${r.removed} photo${r.removed > 1 ? 's were' : ' was'} already cleared from this phone (checked in a saved ZIP), so ${r.removed > 1 ? 'they stay' : 'it stays'} with the other photos.`);
         }
       });
     },
@@ -4193,7 +4193,7 @@ async function openSettings() {
       <div class="kv"><span>Checked in saved ZIPs, still on phone</span><span>${confirmedOn}</span></div>
       <div class="section-h">Manual</div>
       <button class="btn ghost" id="s-free" style="width:100%" ${freeable.length ? '' : 'disabled'}>Free up space — remove ${freeable.length} exported photos</button>
-      <p class="note">Removes the full-size photos you’ve already exported from this phone, whether or not the PC has confirmed them. Thumbnails, results, notes and photo links stay, so the spreadsheet is unchanged.</p>`,
+      <p class="note">Removes the full-size photos you’ve already exported from this phone, whether or not Check exports has found them in a saved ZIP. Thumbnails, results, notes and photo links stay, so the spreadsheet is unchanged.</p>`,
     foot: `<button class="btn" id="s-save">Save</button>`,
     onClose() { applyZoomLock(); },   // closing without Save keeps the saved zoom setting
     mount(el, close) {
