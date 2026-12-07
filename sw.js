@@ -1,12 +1,13 @@
 // Site Defects service worker.
 // Online: always fetches the newest app files from the server (so updates arrive on the next open).
 // Offline or very weak signal: serves the copy saved on the phone.
-const VERSION = 'site-defects-v1.18.6';
+const VERSION = 'site-defects-v1.19.0';
 const FILES = [
   './',
   'index.html',
   'app.css',
   'sheets.js',
+  'dt.js',
   'app.js',
   'manifest.webmanifest',
   'xlsx.full.min.js',
