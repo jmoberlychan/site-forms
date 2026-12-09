@@ -163,9 +163,36 @@ If photos two or more days old still haven't been checked, the app reminds you (
 
 Photos that were only confirmed by an old PC receipt (before 1.18.4) aren't cleared until they're checked: run Check exports on their ZIPs once.
 
+## Destructive testing: water tests (from 1.19.0)
+
+A separate part of the app for window, sliding glass door (SGD) and entry door water tests. It's kept apart from the visual inspection (VI) on purpose: it has its own orange-striped screens marked **DESTRUCTIVE TESTING · not visual inspection**, its own data, its own spreadsheet and its own photo folders. Nothing recorded there changes the VI results, and the VI spreadsheet is exactly as before.
+
+**Demo:** **Try a demo project** on the first screen, or **☰ → Try the demo project** inside destructive testing, loads a made-up project (`DEMO`) with a DT plan (two window locations with random orders, a sliding glass door and an entry door) and one finished window test at Unit 102 to look at and export. Delete it from **Menu → Projects** when done.
+
+**Opening it:** **Menu → Destructive testing**, or the orange **DT ›** button at the top of the VI screen (shown when the project has a DT plan). **‹ Visual inspection** at the bottom goes back. The app remembers which one was open.
+
+**Setting it up:** in the same project Excel, on extra sheets whose names start with **DT** (the VI ignores them; the template has examples):
+- **DT Plan:** one row per test location: **Unit**, **Test type** (Window, Sliding glass door or Entry door), optional **Test ID** and **To test** (how many openings of that kind to test there, 1 by default), then the statistician's random order across the row, in columns headed **1, 2, 3…** (or Order 1, Order 2…). Optional **VI component** (which VI form the pre-test inspection uses, when the name doesn't say) and **Notes**. Units listed here don't have to be in the Units sheet.
+- **DT Settings** (optional): design and historic test pressures (psf), spray rack pressure (psi), sill track head (in.), and the sill track and spray cycle durations (15 min by default). They can be changed on site (**☰ → Test pressures & defaults**).
+
+**On site:**
+1. **Pick the location** (Unit 201 · Window water test).
+2. **Random selection:** the app shows the next opening in the random order ("#3 Go to Window 11"). Tap **Test it**, or **Not accessible**, **Not testable** or **Doesn't exist**. A skip asks for the reason and a photo (a missing photo is flagged), and the next opening comes up. Once enough are tested the rest show **Not needed**; you can still go on to test more, or **Test one not on the list…** (recorded as not from the random order). A skip can be changed or undone (undo only while it has no photos).
+3. **The test**, one card per part, each with its own 📷:
+   - **Pre-test visual inspection:** the same conditions as the VI form for that component (1 / 0 / NA / NR or typed answers), plus notes. Kept with the test, not in the VI results.
+   - **Sill track test** (windows and SGDs): done Yes / No; if yes, head (in.), duration (min) and result; leak location if it leaked.
+   - **Spray rack cycles:** cycle 1 is always 0 psf. **+ Add cycle** for each pressure run: tap the design or historic pressure, or type any value (e.g. 4.1). Each cycle has rack pressure, duration, Leak / No leak and, for a leak, Product / Surround / Both / Undetermined and where. Entry doors have no chamber: their water test is spray rack or nozzle (AAMA 501.2).
+   - **Sill pan** (SGDs and entry doors): 1 = defective (no sill pan seen), 0 = sill pan seen, NA, NR, as in the VI.
+   - **General notes & photos**, then **Test complete** (it lists anything not recorded yet).
+4. **Photos:** the big **Photo** button files photos under the part shown above it ("Photos go to: Spray cycle 2"), which follows the part you last used; each card's 📷 files straight into that part. **＋ Library** adds photos taken with the iPhone Camera app. Tap a photo to view it full screen or move it to another part of the test. DT photos are numbered with all the inspector's other photos of the day, and never appear in the VI Unlinked tray.
+
+**Export:** the usual Export. With a spreadsheet, `<Project#> <date> <Initials> DT Water Tests.xlsx` goes beside the VI spreadsheet. Its sheets: **Water Tests** (one row per test, with the highest pressure with no leak and the first pressure with a leak), **Spray Cycles** (with photo links), **Random Selection** (every opening of every random order and what was decided, with reasons and photos), **Pre-test VI**, **DT Photo Log** and **About**. Sorted photos go to `Photos/DT/<Unit>/<Opening>/<Part>/`, for example `Photos/DT/201/Window 11/Spray cycle 2/`; photos of an opening that wasn't tested go to `Photos/DT/201/Window 7 (not tested)/`. The VI spreadsheet's Photo Log lists DT photos too, marked `DT · Window 11 · Cycle 2 · 3.0 psf (design pressure)`.
+
+**Combine page:** DT photos are combined, checked and tidied like any photo. The DT spreadsheet is copied into the project folder next to the VI ones (the newest one for each inspector and day is kept). It isn't merged across inspectors yet.
+
 ## The Menu
 
-From 1.11.1, in this order: **Projects**; **Defective conditions missing photos** (red when any condition marked 1 has no photo); the **Built-in camera** switch (test phones only); **Add photos & videos from library**; **Other photos** (from 1.17.0); **Edit lists**; **Get the Excel template**; **Export spreadsheet & photos**; **Settings & storage**.
+From 1.11.1, in this order: **Projects**; **Destructive testing** (from 1.19.0); **Defective conditions missing photos** (red when any condition marked 1 has no photo); the **Built-in camera** switch (test phones only); **Add photos & videos from library**; **Other photos** (from 1.17.0); **Edit lists**; **Get the Excel template**; **Export spreadsheet & photos**; **Settings & storage**.
 
 **Done** goes back one page (from 1.18.4): from Settings it returns to the Menu, from the Menu to the main page, and from a Check exports result to the Export screen.
 
@@ -258,6 +285,6 @@ To go back to a version, upload **all the files** from that version's folder to 
 
 ## Updating the app
 
-When the app code changes, upload **all** the changed files together, at the top level of the repository (not inside a folder). Each version has a matching number in four places: `APP_VERSION` in `app.js`, `VERSION` in `sw.js`, and `app-version` in `index.html` and `combine.html`.
+When the app code changes, upload **all** the changed files together, at the top level of the repository (not inside a folder). Each version has a matching number in four places (from 1.19.0 the app also loads `dt.js`, the destructive testing part): `APP_VERSION` in `app.js`, `VERSION` in `sw.js`, and `app-version` in `index.html` and `combine.html`.
 
 From version 1.3.2 on, a phone with a connection picks up a new version automatically. From 1.7.0, the app only reloads by itself in the first few seconds after opening. If an update arrives later, while you're working, a blue **Update ready — tap to restart** bar appears instead, so a camera, a note or an export is never interrupted. If the files on GitHub don't match each other (for example, one was missed in an upload), **Menu** shows a warning next to the version number. Phones pick up the update the next time the app is opened with a connection.

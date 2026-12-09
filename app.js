@@ -2,7 +2,7 @@
    All data lives on the device in IndexedDB. Nothing is sent anywhere. */
 'use strict';
 
-const APP_VERSION = '1.18.6';
+const APP_VERSION = '1.19.0';
 const RESULTS = ['1', '0', 'NA', 'NR'];
 const GENERAL = '_general';
 const isGeneral = id => String(id).startsWith(GENERAL);
@@ -77,6 +77,7 @@ async function activate(p) {
   S.project = p || null;
   S.obs.clear(); S.photos = []; S.selecting.clear(); S.openNotes.clear();
   thumbURL.forEach(u => URL.revokeObjectURL(u)); thumbURL.clear();
+  await dtLoad(p ? p.id : null);   // 1.19.0: destructive testing data (kept apart from the VI results)
   if (!p) return;
   S.settings.activeProjectId = p.id; await saveSettings();
   for (const o of await byProject('obs', p.id)) S.obs.set(o.key, o);
@@ -161,7 +162,7 @@ function folderName(s) {
 // - unlinked photos: loose in Photos/<unit>/ (1.9.2), until they're linked
 // A photo already exported and removed from the phone stays where it was exported (its file can't be exported again).
 function unitDir(p, proj) { const e = proj && proj.units.find(u => u.label === p.unit); return 'Photos/' + (e && e.kind === 'building' ? BLDG_DIR + '/' : '') + folderName(p.unit) + '/'; }
-function componentPath(p, proj = S.project) { if (p.other) return pathNow(p, proj); return unitDir(p, proj) + folderName(p.component) + '/' + p.name; }   // before 1.9.2, every photo went here
+function componentPath(p, proj = S.project) { if (p.other || p.dt) return pathNow(p, proj); return unitDir(p, proj) + folderName(p.component) + '/' + p.name; }   // before 1.9.2, every photo went here
 // An item's photos (1.10.0) go one level deeper: Photos/<unit>/<component>/<Window 3>/
 function itemDir(p, proj) {
   const n = p.defectIds && p.defectIds.length ? splitCid(p.defectIds[0]).n : null; if (!n || !proj) return '';
@@ -171,7 +172,9 @@ function itemDir(p, proj) {
 // 1.17.0: "other photos" (a weather screenshot, a lunch receipt) belong to the project, not to a unit: they're numbered
 // with everything else but only ever exported in Unsorted (Original names + Renamed), and never in the spreadsheet.
 const OTHER_PICK = '\u0001other';
-function pathNow(p, proj = S.project) { if (p.other) return 'Unsorted/Renamed/' + p.name; return (p.defectIds && p.defectIds.length) ? unitDir(p, proj) + folderName(p.component) + '/' + itemDir(p, proj) + p.name : unitDir(p, proj) + p.name; }
+// 1.19.0: destructive testing photos: Photos/DT/<Unit>/<Opening>/<Step>/ (dt.js keeps the folder names on the photo)
+function dtPathOf(p) { const t = p.dt || {}; return 'Photos/DT/' + folderName(p.unit || 'Unit') + '/' + folderName(t.f || 'Test') + '/' + (t.sf ? folderName(t.sf) + '/' : '') + p.name; }
+function pathNow(p, proj = S.project) { if (p.other) return 'Unsorted/Renamed/' + p.name; if (p.dt) return dtPathOf(p); return (p.defectIds && p.defectIds.length) ? unitDir(p, proj) + folderName(p.component) + '/' + itemDir(p, proj) + p.name : unitDir(p, proj) + p.name; }
 function photoPath(p, proj = S.project) { return p.removed ? (p.expPath || componentPath(p, proj)) : pathNow(p, proj); }
 // When a photo's folder changes (linked, unlinked, moved), its sorted copy has to be exported again.
 function syncExport(p) { if (!p.removed && p.exp && p.exp.r && p.expPath && p.expPath !== pathNow(p)) p.exp.r = null; }
@@ -333,7 +336,8 @@ function findHeader(rows, tests) {
 const PROJ_RE = /^\d{6}\.\d{2}(-[A-Za-z0-9]{4})?$/;
 function fixProjNum(t) { return /^\d{6}(\.\d{1,2})?$/.test(t) ? Number(t).toFixed(2) : t; }
 function parseWorkbook(wb, fileName) {
-  const sheets = wb.SheetNames.map(n => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: false, blankrows: false }) }));
+  // 1.19.0: sheets whose names start with "DT" are for destructive testing only (dt.js reads them)
+  const sheets = wb.SheetNames.filter(n => !isDtSheetName(n)).map(n => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: false, blankrows: false }) }));
   let number = '', name = '', roofSetting = '';
   for (const s of sheets) for (const r of s.rows) {
     const k = norm(r[0]);
@@ -488,6 +492,7 @@ async function importProjectFile(file) {
       ? XLSX.read(new TextDecoder('utf-8').decode(buf).replace(/^\uFEFF/, ''), { type: 'string' })
       : XLSX.read(buf, { type: 'array' });
     const parsed = parseWorkbook(wb, file.name);
+    parsed.dt = dtParse(wb);   // 1.19.0: destructive testing sheets, if any
     busy(null);
     const problems = [];
     if (!parsed.units.length) problems.push('No unit list found. Add a sheet with a column headed "Unit".');
@@ -574,6 +579,7 @@ function confirmImport(parsed) {
       ${byB ? `<p class="note"><b>At units:</b> ${esc(unitComps.join(', '))}<br><b>At buildings:</b> ${esc(parsed.bldgComps.join(', '))}</p>` : `<p class="note">${esc(parsed.components.join(', '))}</p>`}
       ${parsed.ignoredBuildings ? `<p class="note">The file has a list of ${parsed.ignoredBuildings} buildings, but roofs are set to “By unit”, so the buildings aren’t used. To record roofs by building, set <b>Roofs</b> to <b>By building</b> on the Project sheet.</p>` : ''}
       ${modeNote}
+      ${dtImportNote(parsed)}
       ${existing ? '<p class="note">A project with this number is already on this phone. Its lists will be updated from this file. Units, components and defects you added on site are kept, and so is anything that already has results or photos.</p>' : ''}
       ${existing && existing.schedEdited ? `<label class="check"><input type="checkbox" id="keep-sched" checked> Keep the schedule as changed on this phone (${esc(fmtTime(existing.schedEdited))})<span class="hint">Untick to use this file’s schedule instead.</span></label>` : ''}`,
     foot: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="do-import">${existing ? 'Update lists' : 'Create project'}</button>`,
@@ -613,11 +619,13 @@ function confirmImport(parsed) {
           multiComps: [...new Set([...(parsed.multiComps || []), ...((target && target.multiComps) || []).filter(c => m.addedComps.includes(c))])].filter(c => m.components.includes(c)),
           inst: (target && target.inst) || p.inst || {} });
         await put('projects', { ...p, updatedAt: Date.now() });
+        if (parsed.dt) await dtImport(p.id, parsed.dt);   // 1.19.0: the destructive testing plan, kept apart from the VI lists
+        if (parsed.dtDemo) await dtSeedDemo(p.id, parsed.dtDemo.open);
         S.projects = (await getAll('projects')).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         await activate(S.projects.find(x => x.id === p.id));
         close(); render();
         toast(target ? ['Lists updated', m.carried ? `${m.carried} renamed condition${m.carried > 1 ? 's' : ''} kept ${m.carried > 1 ? 'their' : 'its'} results` : '', m.kept ? `${m.kept} item${m.kept > 1 ? 's' : ''} no longer in the file kept (they have data)` : ''].filter(Boolean).join(' · ') : 'Project created');
-        if (!S.project.state.unit) pickUnit();
+        if (!S.project.state.unit && !dtIsOn()) pickUnit();   // (not over the destructive testing screens)
         } catch (err) { go.disabled = false; alertSheet('Couldn’t save the project', String(err && err.message || err)); }
       };
     }
@@ -947,8 +955,8 @@ async function nextSeq(initials, dk) {
 }
 let persistAsked = false;
 async function addPhotos(files, linkDefectId, opts = {}) {
-  const { unit, component } = opts.other ? { unit: '', component: '' } : ctx();
-  if (opts.other) linkDefectId = null;
+  const { unit, component } = opts.other ? { unit: '', component: '' } : opts.dt ? { unit: opts.dt.unit, component: opts.dt.comp } : ctx();
+  if (opts.other || opts.dt) linkDefectId = null;
   const initials = S.settings.initials;
   const added = [], failed = [];
   const list = [...files];
@@ -984,7 +992,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       if (!geo && fresh && !facts.hasGPS) { geo = await geoFor(opts.library ? Date.now() : takenAt, geoWait); if (!geo) geoWait = 0; }
       if (!vid) {
         try {
-          const st = await stampPhoto(full, reSaved ? f : full, { takenAt: facts.shotAt || takenAt, geo, upright: reSaved || !!f._thumb, lens: f._lens, zoom: f._zoom, desc: opts.other ? `${S.project.number}${S.project.name ? ' ' + S.project.name : ''} | Other photo (not for a unit) | Inspector ${initials}` : photoDesc(unit, component, initials), artist: initials, keep: !!opts.library });
+          const st = await stampPhoto(full, reSaved ? f : full, { takenAt: facts.shotAt || takenAt, geo, upright: reSaved || !!f._thumb, lens: f._lens, zoom: f._zoom, desc: opts.other ? `${S.project.number}${S.project.name ? ' ' + S.project.name : ''} | Other photo (not for a unit) | Inspector ${initials}` : opts.dt ? opts.dt.desc : photoDesc(unit, component, initials), artist: initials, keep: !!opts.library });
           full = st.blob; if (st.model) facts.model = st.model; if (st.shotAt) facts.shotAt = st.shotAt;
         } catch (e) { /* the photo is kept without the extra details rather than lost */ }
         // 1.13.1: store the photo as one plain block of bytes. A photo pieced together from parts of other files (the
@@ -1006,6 +1014,7 @@ async function addPhotos(files, linkDefectId, opts = {}) {
       if (geo) { meta.geo = { lat: geo.lat, lon: geo.lon, alt: geo.alt, acc: geo.acc, t: geo.t }; if (geo.own) meta.geo.own = 1; }
       if (dk !== dateKey(takenAt)) meta.nameDay = dk;
       if (opts.other) meta.other = 1;
+      if (opts.dt) meta.dt = { ...opts.dt.tag };   // 1.19.0: a destructive testing photo
       if (facts.shotAt && Math.abs(facts.shotAt - takenAt) > 60000) meta.shotAt = facts.shotAt;   // a library photo taken earlier
       meta.device = facts.model || S.settings.deviceModel || 'iPhone';
       // checksum for the ZIP: 1.13.1 works it out from the stored copy, in the background (crcIdle) or at export.
@@ -1270,7 +1279,7 @@ function photoById(id) {
 // Unlinked photos belong to the unit, not the component: any component at the same unit can use them.
 function trayPhotos() {
   const { unit, component } = ctx();
-  return S.photos.filter(p => p.unit === unit && !p.defectIds.length)
+  return S.photos.filter(p => p.unit === unit && !p.defectIds.length && !p.dt)   // 1.19.0: DT photos are never in the VI Unlinked tray
     .sort((a, b) => (a.component !== component) - (b.component !== component) || a.takenAt - b.takenAt);
 }
 // Show photos grouped by the component they were taken under, the current one first.
@@ -1363,8 +1372,9 @@ async function onFilesChosen(e) {
   const pc = pendingCapture || lastCapture || { defectId: null }; pendingCapture = null;
   let list = [...files];
   if (pc.library) { list = await libraryPlan(list); if (!list) return; }   // 1.16.0: in the order taken, named by the day chosen
-  const added = await addPhotos(list, pc.defectId, { library: !!pc.library, other: !!pc.other });
+  const added = await addPhotos(list, pc.defectId, { library: !!pc.library, other: !!pc.other, dt: pc.dt || null });
   if (!added.length) return;
+  if (pc.dt) { dtAfterPhotos(added, pc); return; }   // 1.19.0: destructive testing
   render();
   if (pc.other) { toast(`${added.length} other photo${added.length > 1 ? 's' : ''} added`); otherSheet(); return; }
   if (pc.library) { toast(added.length + ' photo' + (added.length > 1 ? 's' : '') + ' added to unlinked'); openTray(); return; }
@@ -3726,6 +3736,8 @@ window.addEventListener('pagehide', () => flushNotes());
 function render() {
   flushNotes();                          // pending notes are saved (to where they were typed) before anything re-draws
   const app = $('#app');
+  if (S.settings.initials && S.project && dtIsOn()) { dtRender(app); return; }   // 1.19.0: destructive testing has its own screens
+  document.documentElement.classList.remove('dt-mode');
   if (!S.settings.initials || !S.project) { renderWelcome(app); return; }
   const p = S.project; const st = p.state;
   const view = curView(), B = view === 'building';
@@ -3737,7 +3749,7 @@ function render() {
   app.innerHTML = `
     <header class="tag">${testBandHTML()}
       <div class="tag-top"><span class="proj">${esc(p.number)}${p.name ? ' · ' + esc(p.name) : ''} · ${esc(S.settings.initials)}</span>
-        <button class="icon-btn" id="menu" aria-label="Menu">☰</button></div>
+        ${dtHas() ? '<button class="dt-pill" id="go-dt" aria-label="Go to destructive testing">DT ›</button>' : ''}<button class="icon-btn" id="menu" aria-label="Menu">☰</button></div>
       ${hasBldgs() ? `<div class="view-seg" role="tablist" aria-label="Units or buildings"><button role="tab" data-view="unit" aria-selected="${!B}">Units</button><button role="tab" data-view="building" aria-selected="${B}">Buildings${p.bldgComps && p.bldgComps.length ? ' · ' + esc(p.bldgComps.join(', ')) : ''}</button></div>` : ''}
       <div class="tag-unit">
         <button class="step" id="prev" aria-label="Previous ${W.toLowerCase()}" ${ui <= 0 ? 'disabled' : ''}>‹</button>
@@ -3755,6 +3767,7 @@ function render() {
       <button class="side" id="export">Export</button>
     </nav>`;
   $('#menu').onclick = openMenu;
+  if ($('#go-dt')) $('#go-dt').onclick = () => dtEnter();
   $('#unit').onclick = () => pickUnit(view);
   document.querySelectorAll('.view-seg [data-view]').forEach(b => b.onclick = () => switchView(b.dataset.view));
   $('#comp').onclick = pickComponent;
@@ -4095,6 +4108,7 @@ function openMenu() {
     title: 'Menu',
     body: `<ul class="list">
       <li><button id="m-proj"><span>Projects<span class="sub">${S.projects.length} on this phone · switch, import, update lists</span></span><span class="meta">›</span></button></li>
+      <li><button id="m-dt"><span>Destructive testing<span class="sub">${dtHas() ? `${dtLocs().length} test location${dtLocs().length === 1 ? '' : 's'} · ${dtTests().length} tested · ` : ''}Window, sliding glass door and entry door water tests, kept apart from the VI</span></span><span class="meta">›</span></button></li>
       <li><button id="m-miss"${miss ? ' class="alert"' : ''}><span>Defective conditions missing photos<span class="sub">${miss ? miss + ' condition' + (miss > 1 ? 's' : '') + ' marked 1 with no photo linked' : 'Every defective condition has a photo'}</span></span><span class="meta">›</span></button></li>
       ${CAM_OK() ? `<li><button id="m-cam" role="switch" aria-checked="${S.settings.camera === 'builtin'}"><span>Built-in camera (test phones only)<span class="sub" id="m-cam-sub">${camLine()}</span></span><span class="switch" aria-hidden="true"></span></button></li>` : ''}
       <li><button id="m-lib"><span>Add photos &amp; videos from library<span class="sub">Import photos or videos you took with the Camera app into ${esc(S.project.state.unit || 'the current unit')}</span></span><span class="meta">›</span></button></li>
@@ -4106,6 +4120,7 @@ function openMenu() {
     </ul><p class="note" style="margin-top:14px">Version ${APP_VERSION}${pageVersion() && pageVersion() !== APP_VERSION ? ` <b class="warn">(page ${esc(pageVersion())} — files out of step: re-upload all app files)</b>` : ''}. Data is stored only on this phone. Export regularly as a backup.</p>`,
     mount(el, close) {
       $('#m-proj', el).onclick = () => { close(); via(openMenu, openProjects)(); };
+      $('#m-dt', el).onclick = () => { close(); dtEnter(); };
       $('#m-lib', el).onclick = () => { close(); fromLibrary(); };
       $('#m-other', el).onclick = () => { close(); via(openMenu, otherSheet)(); };
       $('#m-lists', el).onclick = () => { close(); via(openMenu, editListsSheet)(); };
@@ -4143,6 +4158,7 @@ function openProjects() {
         for (const ph of S.photos) { t.objectStore('photos').delete(ph.id); t.objectStore('blobs').delete(ph.id); t.objectStore('thumbs').delete(ph.id); }
         await txDone(t);
         await del('meta', 'snap|' + p.id); await del('meta', 'log|' + p.id);   // change-log baseline goes with the project
+        await del('meta', 'dt|' + p.id);   // 1.19.0: its destructive testing records
         S.projects = S.projects.filter(x => x.id !== p.id);
         await activate(S.projects[0] || null); busy(null); close(); render();
       };
@@ -4238,7 +4254,7 @@ function appModelParts() {
     inspector: o.inspector || '', updatedAt: o.updatedAt || 0 }));
   const photos = S.photos.filter(x => !x.other).map(x => ({ name: x.name, path: photoPath(x), kind: x.kind || 'photo', origName: origNameOf(x), unit: x.unit, component: x.component,
     defectIds: x.defectIds || [], takenAt: x.takenAt, initials: x.initials || '', takenDuring: x.takenDuring || '', movedFrom: x.movedFrom || '', size: x.size || 0,
-    shotAt: x.shotAt || null, geo: x.geo || null, device: x.device || '' }));
+    shotAt: x.shotAt || null, geo: x.geo || null, device: x.device || '', ...(x.dt ? { dt: 1, dtLabel: dtPhotoLabel(x) } : {}) }));
   const project = { number: p.number, name: p.name || '', units: p.units, components: p.components, defects: p.defects, roofBy: p.roofBy || 'unit', bldgComps: p.bldgComps || [], multiComps: p.multiComps || [], inst: p.inst || {} };
   return { project, obs, photos };
 }
@@ -4452,6 +4468,7 @@ function openExport() {
         <span>NA / NR</span><span>${vals.filter(o => o.value === 'NA').length} / ${vals.filter(o => o.value === 'NR').length}</span>
         <span>Photos on this phone</span><span>${onPhone.length}</span>${removed ? `<span>Removed after export</span><span>${removed}</span>` : ''}</div>
       ${dayCountsHTML()}
+      ${dtExportSummary()}
       ${missing ? `<button class="warn warn-link" id="x-missing">${missing} defective condition${missing > 1 ? 's have' : ' has'} no photo linked. <u>Show ${missing > 1 ? 'them' : 'it'}</u> ›</button>` : ''}
       <div class="section-h">What to export</div>${seg('what', [['both', 'Spreadsheet + photos'], ['photos', 'Photos only'], ['xls', 'Spreadsheet only']])}
       <div id="x-photo-opts">
@@ -4555,12 +4572,17 @@ function zipBlob(entries) {
 async function exportRun({ photos, copies, withXls }) {
   const p = S.project; const st = stamp(Date.now());
   const xname = `${safeName(p.number)} ${isoDay(Date.now())} ${safeName(S.settings.initials || 'XX')} Defects.xlsx`;   // the PC combine tool keeps the newest per inspector
-  let xblob = null;
+  let xblob = null, dblob = null;
+  const dname = dtHas() ? dtExportName() : '';   // 1.19.0: destructive testing has its own spreadsheet, beside the VI one
   if (withXls) {
     busy('Building spreadsheet…');
-    try { xblob = await workbookBlob(); } catch (e) { busy(null); alertSheet('Export failed', String(e.message || e)); return; }
+    try { xblob = await workbookBlob(); if (dname) dblob = await dtWorkbookBlob(); } catch (e) { busy(null); alertSheet('Export failed', String(e.message || e)); return; }
     busy(null);
-    if (!photos.length) { shareStep([{ file: new File([xblob], xname, { type: xblob.type }), photos: [] }]); return; }
+    if (!photos.length) {
+      const files = [{ file: new File([xblob], xname, { type: xblob.type }), photos: [], label: 'VI spreadsheet' }];
+      if (dblob) files.push({ file: new File([dblob], dname, { type: dblob.type }), photos: [], label: 'DT spreadsheet' });
+      shareStep(files); return;
+    }
   }
   // split into parts by size so the phone doesn't run out of memory
   const mult = COPY_MULT[copies];
@@ -4580,13 +4602,14 @@ async function exportRun({ photos, copies, withXls }) {
   const jobs = parts.map((ph, i) => ({ photos: ph, idx: i, total: parts.length,
     // ######.00 2026-10-29 JJM Export 121503 part 1 of 3.zip
     name: `${safeName(p.number)} ${isoDay(t0)} ${safeName(S.settings.initials || 'XX')} ${kind} ${hhmm}${parts.length > 1 ? ` part ${i + 1} of ${parts.length}` : ''}.zip` }));
-  const xcrc = xblob ? await crcOfBlob(xblob) : 0, now = Date.now();
+  const xcrc = xblob ? await crcOfBlob(xblob) : 0, dcrc = dblob ? await crcOfBlob(dblob) : 0, now = Date.now();
   shareStep(jobs.map(j => ({ lazy: async () => {
     const pre = j.total > 1 ? `part ${j.idx + 1} of ${j.total} · ` : '';
     busy(`Preparing ${pre}${j.photos.length} photos…`);
     // The ZIP is assembled from the files already saved on the phone (nothing is loaded into memory), so parts can be several GB.
     const entries = [];
     if (xblob) entries.push({ path: root + '/' + xname, blob: xblob, crc: xcrc, date: now });
+    if (dblob) entries.push({ path: root + '/' + dname, blob: dblob, crc: dcrc, date: now });
     for (let k = 0; k < j.photos.length; k++) {
       const ph = j.photos[k]; const b = await get('blobs', ph.id);
       ph.zipPath = null;
@@ -4750,6 +4773,7 @@ function templateWorkbook() {
   bldgs['!cols'] = [{ wch: 24 }, { wch: 32 }, { wch: 10 }];
   XLSX.utils.book_append_sheet(wb, defects, 'Defects');
   XLSX.utils.book_append_sheet(wb, bldgs, 'Buildings');
+  dtTemplateSheets(wb);   // 1.19.0: DT Plan + DT Settings (destructive testing only; the VI ignores them)
   return wb;
 }
 const DEMO_DEFECTS = [
@@ -4768,8 +4792,9 @@ function downloadTemplate() {
   const f = new File([out], 'Site Defects project template.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   shareStep([{ file: f, photos: [], label: 'Template' }]);
 }
-async function loadDemo() {
-  const parsed = parseWorkbook(templateWorkbook(), 'demo.xlsx');
+async function loadDemo(opts = {}) {
+  const wb = templateWorkbook(), parsed = parseWorkbook(wb, 'demo.xlsx');
+  parsed.dt = dtParse(wb); parsed.dtDemo = { open: !!opts.dt };   // 1.19.0: with a sample destructive test
   parsed.number = 'DEMO'; parsed.name = 'Demo project';
   confirmImport(parsed);
 }
