@@ -167,6 +167,8 @@ Photos that were only confirmed by an old PC receipt (before 1.18.4) aren't clea
 
 A separate part of the app for window, sliding glass door (SGD) and entry door water tests. It's kept apart from the visual inspection (VI) on purpose: it has its own orange-striped screens marked **DESTRUCTIVE TESTING · not visual inspection**, its own data, its own spreadsheet and its own photo folders. Nothing recorded there changes the VI results, and the VI spreadsheet is exactly as before.
 
+**Demo:** **Try a demo project** on the first screen, or **☰ → Try the demo project** inside destructive testing, loads a made-up project (`DEMO`) with a DT plan (two window locations with random orders, a sliding glass door and an entry door) and one finished window test at Unit 102 to look at and export. Delete it from **Menu → Projects** when done.
+
 **Opening it:** **Menu → Destructive testing**, or the orange **DT ›** button at the top of the VI screen (shown when the project has a DT plan). **‹ Visual inspection** at the bottom goes back. The app remembers which one was open.
 
 **Setting it up:** in the same project Excel, on extra sheets whose names start with **DT** (the VI ignores them; the template has examples):
@@ -180,7 +182,7 @@ A separate part of the app for window, sliding glass door (SGD) and entry door w
    - **Pre-test visual inspection:** the same conditions as the VI form for that component (1 / 0 / NA / NR or typed answers), plus notes. Kept with the test, not in the VI results.
    - **Sill track test** (windows and SGDs): done Yes / No; if yes, head (in.), duration (min) and result; leak location if it leaked.
    - **Spray rack cycles:** cycle 1 is always 0 psf. **+ Add cycle** for each pressure run: tap the design or historic pressure, or type any value (e.g. 4.1). Each cycle has rack pressure, duration, Leak / No leak and, for a leak, Product / Surround / Both / Undetermined and where. Entry doors have no chamber: their water test is spray rack or nozzle (AAMA 501.2).
-   - **Sill pan** (SGDs and entry doors): 1 = sill pan seen, 0 = none seen, NA, NR.
+   - **Sill pan** (SGDs and entry doors): 1 = defective (no sill pan seen), 0 = sill pan seen, NA, NR, as in the VI.
    - **General notes & photos**, then **Test complete** (it lists anything not recorded yet).
 4. **Photos:** the big **Photo** button files photos under the part shown above it ("Photos go to: Spray cycle 2"), which follows the part you last used; each card's 📷 files straight into that part. **＋ Library** adds photos taken with the iPhone Camera app. Tap a photo to view it full screen or move it to another part of the test. DT photos are numbered with all the inspector's other photos of the day, and never appear in the VI Unlinked tray.
 

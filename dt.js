@@ -268,7 +268,7 @@ function dtStatus(loc) {
 function dtListHTML() {
   const locs = dtLocs();
   if (!locs.length) return `<div class="empty"><h2>No test locations yet</h2><p>Add a <b>DT Plan</b> sheet to the project’s setup Excel (the template has an example) and import it again, or add a location here.</p>
-    <div class="stack" style="max-width:320px;margin:16px auto 0"><button class="btn" data-act="add-loc">+ Add test location</button><button class="btn ghost" data-act="tpl">Get the Excel template</button></div></div>`;
+    <div class="stack" style="max-width:320px;margin:16px auto 0"><button class="btn" data-act="add-loc">+ Add test location</button><button class="btn ghost" data-act="demo">Try the demo project</button><button class="btn ghost" data-act="tpl">Get the Excel template</button></div></div>`;
   const units = [];
   for (const l of locs) { let u = units.find(x => x.unit === l.unit); if (!u) units.push(u = { unit: l.unit, locs: [] }); u.locs.push(l); }
   return units.map(u => `<section class="dt-card"><h3 class="dt-h">Unit ${esc(u.unit)}${dtUnitDesc(u.unit) ? ` <span class="sub">${esc(dtUnitDesc(u.unit))}</span>` : ''}</h3>
@@ -377,7 +377,7 @@ function dtTestHTML(test, loc) {
     <section class="dt-card dt-sec"><div class="dt-sec-h"><h3>${test.type === 'door' ? 'Water test' : 'Spray rack cycles'}<span class="sub">${test.type === 'door' ? 'No chamber: spray rack or nozzle, usually 15 minutes' : 'Cycle 1 at 0 psf, then add cycles at the pressures you run'}</span></h3></div>
       ${test.cycles.map(cyc).join('')}
       <button class="btn ghost" data-act="add-cycle" style="width:100%">+ Add ${test.type === 'door' ? 'another test' : 'cycle ' + (test.cycles.length + 1)}</button></section>
-    ${T.sillPan ? `<section class="dt-card dt-sec"><div class="dt-sec-h"><h3>Sill pan<span class="sub">1 = sill pan seen · 0 = no sill pan seen</span></h3></div>
+    ${T.sillPan ? `<section class="dt-card dt-sec"><div class="dt-sec-h"><h3>Sill pan<span class="sub">1 = defective: no sill pan seen · 0 = sill pan seen</span></h3></div>
       <div class="results">${RESULTS.map(r => `<button class="res" data-r="${r}" data-set="sillPan" data-v="${r}" aria-pressed="${test.sillPan === r}">${r}</button>`).join('')}</div></section>` : ''}
     <section class="dt-card dt-sec">${dtSecHead(test, 'gen', 'General notes & photos', 'Overview, set-up, anything unexpected')}
       ${dtNotes('notes', test.notes, 'What you found, set-up, anything unexpected')}
@@ -537,6 +537,7 @@ function dtMenu() {
       <li><button id="dm-add"><span>Add a test location<span class="sub">A unit and test that aren’t in the DT Plan sheet</span></span><span class="meta">›</span></button></li>
       <li><button id="dm-set"><span>Test pressures &amp; defaults<span class="sub">${esc(['dp', 'hist'].filter(k => dtSet()[k] !== '').map(k => DT_SET_LABEL[k].replace(/ \(psf\)/, '') + ' ' + dtSet()[k] + ' psf').join(' · ') || 'Not set')}</span></span><span class="meta">›</span></button></li>
       <li><button id="dm-export"><span>Export spreadsheets &amp; photos<span class="sub">The DT spreadsheet goes in the same export as the VI one</span></span><span class="meta">›</span></button></li>
+      <li><button id="dm-demo"><span>Try the demo project<span class="sub">A made-up project with a DT plan and one finished window test to look at. Your projects aren’t touched.</span></span><span class="meta">›</span></button></li>
       <li><button id="dm-main"><span>Main menu<span class="sub">Projects, settings, storage</span></span><span class="meta">›</span></button></li>
     </ul>`,
     mount(el, close) {
@@ -546,6 +547,7 @@ function dtMenu() {
       $('#dm-set', el).onclick = () => { close(); dtSettingsSheet(); };
       $('#dm-export', el).onclick = async () => { close(); await dtSave(); openExport(); };
       $('#dm-main', el).onclick = () => { close(); openMenu(); };
+      $('#dm-demo', el).onclick = () => { close(); loadDemo({ dt: true }); };
     }
   });
 }
@@ -571,6 +573,7 @@ async function dtClick(e, { loc, test }) {
   const a = act.dataset.act;
   if (a === 'add-loc') dtAddLocSheet();
   else if (a === 'tpl') downloadTemplate();
+  else if (a === 'demo') loadDemo({ dt: true });
   else if (a === 'show-all') { DT.showAll.add(loc.id); render(); }
   else if (a === 'show-less') { DT.showAll.delete(loc.id); render(); }
   else if (a === 'manual') dtManualSheet(loc);
@@ -676,6 +679,7 @@ async function dtWorkbookBlob() {
     ['Random Selection', 'Every opening of every random order, in order, with what was decided: tested, not accessible, not testable or doesn’t exist, with the reason and photos. Openings after the last one needed show “Not needed”.'],
     ['Pre-test VI', 'The visual inspection done before each test, on the same conditions as the VI form for that component.'],
     ['DT Photo Log', 'Every destructive testing photo. Sorted copies are in Photos / DT / Unit / Opening / Step.'],
+    ['Sill pan', '1 = defective (no sill pan seen), 0 = sill pan seen, NA = doesn’t apply, NR = not able to be recorded, as in the VI.'],
     ['Pressures', 'Chamber pressure difference in psf (0 = static). “Design pressure” and “historic pressure” are the pressures in the test settings above.'],
     ['Photo links', 'Links are relative. Keep this file next to the Photos folder, as exported.']];
   const wsA = XLSX.utils.aoa_to_sheet(capCells(about), { cellDates: true, dateNF: 'yyyy-mm-dd hh:mm' }); wsA['!cols'] = [{ wch: 30 }, { wch: 100 }];
@@ -721,4 +725,27 @@ function dtImportNote(parsed) {
     ${odd.length ? `<br><span class="warn">Not in the Units sheet: ${esc(odd.slice(0, 8).join(', '))}${odd.length > 8 ? ` and ${odd.length - 8} more` : ''}. They’re still listed for DT.</span>` : ''}
     ${d.warnings.length ? `<br><span class="warn">${d.warnings.slice(0, 5).map(esc).join('<br>')}${d.warnings.length > 5 ? `<br>…and ${d.warnings.length - 5} more` : ''}</span>` : ''}
     <br><span class="sub">Kept apart from the visual inspection: Menu → Destructive testing.</span></div>`;
+}
+
+// The demo project (Try a demo project, or ☰ → Try the demo project in DT): the template's DT plan, plus one finished
+// window test at Unit 102 (WT-2) so there's something to look at and export. Added only if the demo has no tests yet.
+async function dtSeedDemo(pid, open) {
+  const rec = dtFix((await get('meta', 'dt|' + pid)) || dtBlank(pid), pid);
+  const loc = rec.setup.locs.find(l => l.testId === 'WT-2');
+  if (loc && !Object.keys(rec.tests).length) {
+    const now = Date.now(), by = S.settings.initials || 'XX', s = rec.setup.settings;
+    const t = { id: uid(), loc: loc.id, unit: loc.unit, type: 'window', opening: loc.order[1], label: dtOpeningLabel(loc, loc.order[1]), orderNo: 2, manual: false,
+      at: now - 50 * 60000, by, pre: {}, preNotes: 'Sealant at the head joint weathered and cracked. Interior sill finish stained at the left corner.',
+      sill: { done: 'Y', head: '1.5', min: s.sillMin || '15', result: 'No leak', where: '', notes: '' },
+      cycles: [
+        { dp: '0', rack: s.rack, min: s.cycMin || '15', leak: 'N', src: '', where: '', notes: '', method: '' },
+        { dp: s.dp || '3.0', rack: s.rack, min: s.cycMin || '15', leak: 'Y', src: 'Product', where: 'Interior sill, left corner, through the frame corner joint', notes: 'First water at about 6 minutes.', method: '' }],
+      sillPan: '', notes: 'Demo test: made-up results.', done: now - 5 * 60000 };
+    rec.picks[loc.id] = [
+      { id: uid(), i: 0, opening: loc.order[0], d: 'access', note: 'Demo: bookcase built in across the window', at: now - 55 * 60000, by },
+      { id: uid(), i: 1, opening: loc.order[1], d: 'tested', note: '', at: t.at, by, tid: t.id }];
+    rec.tests[t.id] = t;
+  }
+  if (open) rec.state = { on: true, view: 'list' };
+  await put('meta', rec);
 }

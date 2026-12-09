@@ -620,6 +620,7 @@ function confirmImport(parsed) {
           inst: (target && target.inst) || p.inst || {} });
         await put('projects', { ...p, updatedAt: Date.now() });
         if (parsed.dt) await dtImport(p.id, parsed.dt);   // 1.19.0: the destructive testing plan, kept apart from the VI lists
+        if (parsed.dtDemo) await dtSeedDemo(p.id, parsed.dtDemo.open);
         S.projects = (await getAll('projects')).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         await activate(S.projects.find(x => x.id === p.id));
         close(); render();
@@ -4791,9 +4792,9 @@ function downloadTemplate() {
   const f = new File([out], 'Site Defects project template.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   shareStep([{ file: f, photos: [], label: 'Template' }]);
 }
-async function loadDemo() {
+async function loadDemo(opts = {}) {
   const wb = templateWorkbook(), parsed = parseWorkbook(wb, 'demo.xlsx');
-  parsed.dt = dtParse(wb);
+  parsed.dt = dtParse(wb); parsed.dtDemo = { open: !!opts.dt };   // 1.19.0: with a sample destructive test
   parsed.number = 'DEMO'; parsed.name = 'Demo project';
   confirmImport(parsed);
 }
