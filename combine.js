@@ -432,6 +432,11 @@ async function newestSheets(projDir, R) {
   return keep;
 }
 // projects whose photos didn't come from the app: their photos stay exactly where they are
+// (their folders can have any name: they're recognised by the spreadsheet the photo viewer made from the photo matrix)
+async function isMatrixProject(dir) {
+  try { for await (const [n, h] of dir.entries()) if (h.kind === 'file' && isSheetName(n)) { const d = (await sheetInfo(await h.getFile())).data; if (d && d.type === 'site-defects-inspector' && d.source === 'matrix') return true; } } catch (_) {}
+  return false;
+}
 const fromApp = s => !!s.data && s.data.source !== 'matrix';
 
 /* ---------------- step B2: the project's photos, looked at once (1.15.0) ----------------
@@ -730,7 +735,7 @@ async function run() {
       await unpackAll(H.zip, H.dest, R, known, steps);
     }
     // projects to (re)build: the ones just unpacked, or every project folder at the destination
-    if (!R.roots.size) await withConn(async () => { for await (const [name, h] of H.dest.entries()) if (h.kind === 'directory' && / Inspection$/.test(name)) R.roots.add(name); }, 'the project folder');
+    if (!R.roots.size) await withConn(async () => { for await (const [name, h] of H.dest.entries()) if (h.kind === 'directory' && (/ Inspection$/.test(name) || await isMatrixProject(h))) R.roots.add(name); }, 'the project folder');
     if (H.dest.name && / Inspection$/.test(H.dest.name) && !R.roots.size) log('Tip: choose the folder that CONTAINS the “… Inspection” folder, not the Inspection folder itself.', 'warn');
     if (!R.roots.size) { log('No project folders (“… Inspection”) found there.', 'warn'); finishedOk = true; return; }
     for (const root of R.roots) {

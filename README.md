@@ -137,6 +137,8 @@ Each run:
 - Rebuilds `<Project#> Combined Defects.xlsx` from scratch from each inspector's newest spreadsheet.
 - Counts the photos in the project folder, and checks each inspector's photos by day against their spreadsheets (**Photo check**).
 
+A project that didn't use the app, set up in the photo viewer from its photo matrix (from 1.20.0), can be in a folder with any name. Combine it with no ZIP folder chosen; its photos stay where they are.
+
 Run it whenever ZIPs arrive, as often as you like: you don't need everyone's ZIPs first. Spreadsheets exported before app version 1.8.0 can't be combined (they lack the data the page reads); export again from 1.8.0.
 
 `Combine Site Defects exports.cmd` (double-click) still works as a backup for unpacking ZIPs, but it doesn't build the combined spreadsheet.
