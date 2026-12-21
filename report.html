@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site Defects – Report</title>
+<meta name="app-version" content="1.20.0">
+<link rel="icon" href="icon-sgh-gradient-192.png">
+<style>
+  :root { --ink: #15201C; --muted: #5C6964; --line: #CDD5D1; --paper: #F3F5F4; --card: #fff; --accent: #2C6BED; --red: #C8102E; --green: #1E7B4A; --amber: #C77700; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  header { background: var(--ink); color: #fff; padding: 18px 24px; }
+  header h1 { margin: 0; font-size: 22px; } header p { margin: 4px 0 0; color: #B9C4BF; font-size: 14px; }
+  main { max-width: 880px; margin: 0 auto; padding: 20px 16px 60px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 6px; font-size: 17px; display: flex; gap: 10px; align-items: center; }
+  .num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 14px; flex: none; }
+  .note { color: var(--muted); font-size: 14px; margin: 4px 0 10px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .chosen { font-family: Consolas, monospace; font-size: 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 220px; }
+  .chosen.empty { color: var(--muted); font-family: inherit; }
+  button { font: inherit; border-radius: 9px; border: 1px solid var(--line); background: #fff; padding: 8px 14px; cursor: pointer; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); font-weight: 600; padding: 11px 20px; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.link { border: 0; background: none; color: var(--accent); padding: 0 4px; }
+  .unsupported { background: #FFF2CC; border-color: #BF9000; }
+  .hidden { display: none; }
+  #msg { min-height: 1.45em; font-weight: 600; margin: 10px 0 0; } #msg.ok, .ok { color: var(--green); } #msg.err { color: var(--red); } #msg.warn { color: var(--amber); }
+  label { display: block; margin: 8px 0; } input[type=number] { width: 80px; } input, select { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; } input[type=checkbox] { width: 17px; height: 17px; vertical-align: -3px; }
+  .scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; font-size: 14px; } th, td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: center; vertical-align: top; } th:first-child, td:first-child { text-align: left; } td span { color: var(--muted); } td.bad { color: var(--red); font-weight: 600; }
+  details { border-top: 1px solid var(--line); padding: 8px 0; } details p { color: var(--muted); font-size: 14px; margin: 4px 0; } summary { cursor: pointer; font-weight: 600; } ul { margin: 4px 0; font-size: 14px; max-height: 260px; overflow: auto; }
+</style>
+</head>
+<body>
+<header><h1>Site Defects – Report</h1><p>Makes a Word draft and the photo matrix from a combined project. Everything happens on this computer; nothing is uploaded.</p></header>
+<main>
+  <div class="card unsupported hidden" id="unsupported"><b>Open this page in Microsoft Edge or Google Chrome on a Windows PC.</b> It needs permission to read and write folders, which other browsers (and phones) don’t offer.</div>
+  <div class="card">
+    <h2><span class="num">1</span> Project folder</h2>
+    <p class="note">Choose the project folder itself, “######.00 Inspection”, after running Combine. The two files are saved in it as new files; nothing already there is changed or replaced.</p>
+    <div class="row"><span class="chosen empty" id="name">Not chosen</span><button id="pick">Choose…</button></div>
+    <p id="msg"></p>
+  </div>
+  <div id="ready" class="hidden">
+    <div class="card">
+      <h2><span class="num">2</span> Photos and wording</h2>
+      <p id="project"></p>
+      <label><input type="checkbox" id="fill"> Suggest photos where none are picked, until there are about <input type="number" id="target" value="200" min="0" max="1000" step="10"> in all</label>
+      <label>Units with a visit on the schedule are called <select id="random"><option value="no">scheduled units</option><option value="yes">randomly selected units</option></select></label>
+      <label>The photo matrix is <input id="appendix" value="Appendix F" size="14"></label>
+      <p class="note">Pick body and album photos, write captions, and mark conditions not worth pursuing in the photo viewer. Choose “randomly selected” only if the scheduled units really were chosen at random.</p>
+      <div class="scroll" id="plan"></div>
+    </div>
+    <div class="card">
+      <h2><span class="num">3</span> Still open</h2>
+      <p class="note">For you only: none of this is written in the report.</p>
+      <div id="open"></div>
+    </div>
+    <div class="card">
+      <h2><span class="num">4</span> Create</h2>
+      <div class="row"><button class="primary" id="word">Create the Word draft</button><button class="primary" id="matrix">Create the photo matrix</button></div>
+      <p class="note">Text for you to write is highlighted in yellow in the draft. After adding or removing photos in Word, press Ctrl+A and then F9 to renumber the figures, photos and references.</p>
+    </div>
+  </div>
+</main>
+<script src="xlsx-style.min.js"></script>
+<script src="jszip.min.js"></script>
+<script src="sheets.js"></script>
+<script src="photo-meta.js"></script>
+<script src="project-data.js"></script>
+<script src="summary-sheets.js"></script>
+<script src="docx.js"></script>
+<script src="report.js"></script>
+</body>
+</html>
