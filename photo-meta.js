@@ -171,21 +171,29 @@
        move { p, unit, comp, item, ids, to, was:{unit,ids,path} }   the photo's unit and ALL its links (ids[0] decides the folder)
        move { p, undo:true }                                         the field record applies again
        rep  { key, p }      the photo shown for "unit|condition"     (p null = none chosen)
-       pick { p, on }       use the photo in the report
+       pick { p, on }       where the photo goes in the report: "body", "album" or false (true, from before, reads as "album")
        cap  { p, text }     its caption in the report
+       sup  { key, p, v, text }       does the photo support that defect: "yes", "no" or null (not checked)
+       pursue { id, v, text }         is the condition worth pursuing: "yes", "maybe", "no" or null (id without ~n)
+       fix  { id, p | key, to, text } asks someone to correct a photo or a result
+       fixst { id, st, text }         "open" (with that person), "done" (they say it's corrected) or "closed" (the reviewer agrees)
        rev  { key, a, v, fv, text }   fv = the field value(s) the reviewer was looking at (see fieldSig) */
   function officeState(events) {
-    const st = { move: new Map(), rep: new Map(), pick: new Map(), cap: new Map(), rev: new Map() };
+    const st = { move: new Map(), rep: new Map(), pick: new Map(), cap: new Map(), rev: new Map(), sup: new Map(), pursue: new Map(), fix: new Map() };
     for (const e of [...events].sort((a, b) => a.t - b.t || (a.by < b.by ? -1 : a.by > b.by ? 1 : 0))) applyOffice(st, e);
     return st;
   }
   function applyOffice(st, e) {
     if (e.k === 'move') st.move.set(e.p, e.undo ? { undo: true, by: e.by, t: e.t, prev: st.move.get(e.p) || null } : e);
     else if (e.k === 'rep') st.rep.set(e.key, e.p ? e : null);
-    else if (e.k === 'pick') st.pick.set(e.p, e.on ? e : null);
+    else if (e.k === 'pick') st.pick.set(e.p, e.on ? { ...e, on: e.on === 'body' ? 'body' : 'album' } : null);
     else if (e.k === 'cap') st.cap.set(e.p, (e.text || '').trim());
-    else if (e.k === 'cmt' && e.flag === 'Use in report') st.pick.set(e.p, e);            // how it was marked before 1.20.0
+    else if (e.k === 'cmt' && e.flag === 'Use in report') st.pick.set(e.p, { ...e, on: 'album' });   // how it was marked before 1.20.0
     else if (e.k === 'unflag') { const o = st.pick.get(e.p); if (o && o.k === 'cmt') st.pick.set(e.p, null); }
+    else if (e.k === 'sup') st.sup.set(e.key + '\u0001' + e.p, e.v ? e : null);
+    else if (e.k === 'pursue') st.pursue.set(e.id, e.v || e.text ? e : null);
+    else if (e.k === 'fix') { if (!st.fix.has(e.id)) st.fix.set(e.id, { ...e, st: 'open', log: [e] }); }
+    else if (e.k === 'fixst') { const x = st.fix.get(e.id); if (x) { x.st = e.st; x.log.push(e); } }
     else if (e.k === 'rev') { const L = st.rev.get(e.key) || []; L.push(e); st.rev.set(e.key, L); }
   }
   const sameIds = (a, b) => [...(a || [])].sort().join('|') === [...(b || [])].sort().join('|');
@@ -214,6 +222,10 @@
     }
     return r;
   }
+  // does this photo support that defect? 'yes' | 'no' | '' (not checked)
+  const supportOf = (st, key, name) => (st.sup.get(key + '\u0001' + name) || {}).v || '';
+  // how well a defect is backed by its photos: 'yes' = at least one confirmed, 'todo' = photos nobody has checked yet, 'none' = nothing supports it
+  function backing(st, key, names) { let left = false; for (const n of names) { const v = supportOf(st, key, n); if (v === 'yes') return 'yes'; if (!v) left = true; } return left ? 'todo' : 'none'; }
   // folder names, exactly as the app and the Combine page make them
   function folderName(x) {
     let n = String(x).replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || 'Unnamed';
@@ -236,5 +248,5 @@
     out.push(name); return out.join('/');
   }
 
-  root.PhotoMeta = { officeState, applyOffice, moveFor, reviewOf, fieldSig, samePlace, sortedPath, folderName, itemNo, baseId, stateFrom, wantedFor, hasAny, stampFile, readLedger, writeLedger, origSize, info, readXmp, withXmp, segments };
+  root.PhotoMeta = { supportOf, backing, officeState, applyOffice, moveFor, reviewOf, fieldSig, samePlace, sortedPath, folderName, itemNo, baseId, stateFrom, wantedFor, hasAny, stampFile, readLedger, writeLedger, origSize, info, readXmp, withXmp, segments };
 })(typeof window !== 'undefined' ? window : globalThis);
