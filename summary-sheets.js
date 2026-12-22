@@ -1,5 +1,5 @@
 /* Site Defects – the front sheets and finishing of the combined spreadsheet (Combine page only, 1.20.0).
-   - SUMMARY: every unit and the activities done there. DEFECT MATRIX: units down the side, defects across the top grouped
+   - SUMMARY: every unit and the activities done there. DATA SET: units down the side, defects across the top grouped
      by component, with the proof photo's number in the cell. (The layout follows the firm's testing summaries.)
    - Office review results in the detail sheets, and tidy headings on all of them.
    - finishWorkbook(): frozen headings, live cell colours and print settings, which the spreadsheet library can't write.
@@ -17,8 +17,6 @@ const SX = {
   total: { font: { name: FONT, sz: 9, bold: true }, fill: { patternType: 'solid', fgColor: { rgb: 'E7ECE9' } }, alignment: { vertical: 'center', horizontal: 'center' }, border: GRID },
   office: { patternType: 'solid', fgColor: { rgb: 'DDEBF7' } },
 };
-const BANDS = ['3F7F5F', '3E6A8F', '8A6D3B', '7A4F7D', '4F7C82', '8C5446', '5E6B3A', '4A5A8A', '80603F', '56707A'];
-const mix = (hex, f) => [0, 2, 4].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - f) + 255 * f).toString(16).padStart(2, '0')).join('').toUpperCase();
 const with_ = (s, o) => ({ ...s, ...o });
 const dotDate = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())}`; };
 const dateSpan = ts => { if (!ts.length) return ''; let a = Infinity, b = -Infinity; for (const t of ts) { if (t < a) a = t; if (t > b) b = t; } const x = dotDate(a), y = dotDate(b); return x === y ? x : `${x} – ${y}`; };
@@ -48,7 +46,7 @@ function cellFor(X, unit, d) {
   const L = X.obsAt.get(unit + '|' + d.id) || [];
   if (!L.length) return null;
   const bad = L.filter(o => o.value === '1'), un = L.filter(o => o.conflict === 'Unresolved');
-  const value = bad.length ? '1' : un.length ? '' : L.some(o => o.value === '0') ? '0' : (L.find(o => o.value) || { value: '' }).value;
+  const value = bad.length ? '1' : un.length ? '' : L.some(o => o.value === '0') ? '0' : L.some(o => o.value === 'NR') ? 'NR' : (L.find(o => o.value) || { value: '' }).value;
   const seen = new Set(), photos = [];
   for (const o of bad) for (const ph of o.photos) if (!seen.has(ph.name)) { seen.add(ph.name); photos.push({ ...ph, item: itemOfObs(X, o, d) }); }
   return { L, value, photos, conflict: un.length > 0, office: L.some(o => o.office && o.office.applied) };
@@ -106,151 +104,150 @@ function box(ws, r0, c0, r1, c1) {
 }
 const linesFor = (text, wch) => String(text).split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length * 1.12 / wch)), 0);
 
-function unitsSheet(M, X) {
-  const { p } = X, G = grid(), { put } = G;
-  const viPhotos = M.photos.filter(ph => !ph.dt);
-  const did = new Map();                                             // "unit|component" -> true
-  for (const o of M.obs) if (o.value || o.conflict || (o.notes || '').trim() || o.photos.length) did.set(o.unit + '|' + o.component, true);
-  for (const ph of viPhotos) if (ph.component) did.set(ph.unit + '|' + ph.component, true);
-  const comps = p.components.filter(c => X.inOrder.some(u => did.has(u.label + '|' + c)));
-  const multi = comps.filter(c => X.mSet.has(c));
-  const rows = X.inOrder;
-  const whoAt = new Map();
-  const who = (u, i) => { if (!i) return; if (!whoAt.has(u)) whoAt.set(u, new Set()); whoAt.get(u).add(i); };
-  for (const o of M.obs) (o.inspectors || []).forEach(i => who(o.unit, i));
-  for (const ph of viPhotos) who(ph.unit, ph.initials);
-
-  const lead = [['#', 5], ['Unit', 13], ['Address / description', 30], ['Visit', 14], ['Inspectors', 13], ...multi.map(c => [`No. of ${c}${/s$/i.test(c) ? '' : 's'}`, 11])];
-  const c0 = lead.length, cAny = c0 + comps.length, H = 3, R0_ = H + 2;
-  put(0, 0, `${p.number}${p.name ? '  ' + p.name : ''}`, SX.title);
-  put(1, 0, `Summary of units and activities. 1 = done at that unit. Combined ${dotDate(M.meta.exportedAt)} from ${M.meta.inspectors.join(', ')}.`, SX.sub);
-  const merges = [];
-  lead.forEach(([t], c) => { put(H, c, t, SX.head); put(H + 1, c, '', SX.head); merges.push({ s: { r: H, c }, e: { r: H + 1, c } }); });
-  const band = (from, to, text, rgb) => { if (to < from) return; for (let c = from; c <= to; c++) put(H, c, c === from ? text : '', with_(SX.head, { fill: { patternType: 'solid', fgColor: { rgb } } })); if (to > from) merges.push({ s: { r: H, c: from }, e: { r: H, c: to } }); };
-  // the dates the photos were taken and the results recorded
-  const viSpan = dateSpan([...M.obs.filter(o => o.updatedAt && o.inspector).map(o => o.updatedAt), ...viPhotos.map(ph => ph.shotAt || ph.takenAt)]);
-  band(c0, cAny - 1, `Visual Inspections (${viSpan})`, BANDS[0]);
-  comps.forEach((c, i) => put(H + 1, c0 + i, `${c} VI`, with_(SX.head, { font: { ...SX.head.font, color: { rgb: '15201C' } }, fill: { patternType: 'solid', fgColor: { rgb: mix(BANDS[0], .7) } } })));
-  put(H, cAny, 'Any activity performed?', SX.head); put(H + 1, cAny, '', SX.head); merges.push({ s: { r: H, c: cAny }, e: { r: H + 1, c: cAny } });
-
-  const heights = []; heights[0] = { hpt: 21 }; heights[H] = { hpt: 24 }; heights[H + 1] = { hpt: 13 * Math.max(2, ...comps.map(c => linesFor(c + ' VI', 11))) + 4 };
-  rows.forEach((u, i) => {
-    const r = R0_ + i, desc = [u.desc, u.added ? '(added on site)' : ''].filter(Boolean).join(' ');
-    put(r, 0, i + 1, SX.mid); put(r, 1, u.label, with_(SX.mid, { font: { ...SX.mid.font, bold: true } })); put(r, 2, desc, SX.cell);
-    put(r, 3, visitOf(u), SX.mid);
-    put(r, 4, [...(whoAt.get(u.label) || [])].sort().join(', '), SX.mid);
-    multi.forEach((c, j) => { const n = (p.inst[u.label + '|' + c] || []).length; put(r, 5 + j, n || '', SX.mid); });
-    const on = [];
-    comps.forEach((c, j) => { const v = did.has(u.label + '|' + c); if (v) on.push(1); put(r, c0 + j, v ? 1 : '', SX.mid); });
-    const e = XLSX.utils.encode_row(r);
-    if (cAny > c0) put(r, cAny, { t: 'n', v: on.length ? 1 : 0, f: `IF(COUNT(${colName(c0)}${e}:${colName(cAny - 1)}${e})>0,1,0)` }, SX.mid); else put(r, cAny, 0, SX.mid);
-    heights[r] = { hpt: 12 * Math.max(1, linesFor(desc, 30)) + 4 };
-  });
-  const last = R0_ + rows.length - 1, tr = last + 1;
-  for (let c = 0; c < c0; c++) put(tr, c, c === 1 ? 'Total units' : '', SX.total);
-  for (let c = c0; c <= cAny; c++) { const cl = colName(c); let v = 0; for (let r = R0_; r <= last; r++) { const x = G.ws[cl + (r + 1)]; if (x && x.t === 'n') v += x.v; } put(tr, c, { t: 'n', v, f: rows.length ? `SUM(${cl}${R0_ + 1}:${cl}${last + 1})` : '0' }, SX.total); }
-  const ws = G.done();
-  box(ws, H, 0, H + 1, c0 - 1); box(ws, R0_, 0, last, c0 - 1); box(ws, tr, 0, tr, c0 - 1);
-  for (const [a, b] of [[c0, cAny - 1], [cAny, cAny]]) if (b >= a) { box(ws, H, a, H + 1, b); box(ws, R0_, a, last, b); box(ws, tr, a, tr, b); }
-  ws['!merges'] = merges; ws['!rows'] = heights;
-  ws['!cols'] = [...lead.map(([, w]) => ({ wch: w })), ...comps.map(() => ({ wch: 12 })), { wch: 11 }];
-  return { ws, fin: { freeze: [R0_, 2], print: { titles: [H, H + 1] }, cf: cAny > c0 ? [{ ref: `${colName(c0)}${R0_ + 1}:${colName(cAny)}${last + 1}`, rules: [['one', '=1']] }] : [] } };
+// The approved layout (Dec 2 2026): colours, borders and wording follow the example workbook it was approved from.
+const TS = (() => {
+  const font = o => ({ name: FONT, sz: 10, ...o }), al = (h, o) => ({ horizontal: h, vertical: 'center', wrapText: true, ...o }), fill = rgb => ({ patternType: 'solid', fgColor: { rgb } }), T = line('thin', 'A6A6A6'), border = { top: T, bottom: T, left: T, right: T };
+  const f9 = o => ({ font: font({ sz: 9, ...o }), alignment: al('center'), border });
+  return { fill, border, title: { font: font({ sz: 14, bold: true, color: { rgb: '1F5C4A' } }) }, sub: { font: font({ sz: 9, italic: true, color: { rgb: '595959' } }) },
+    band: { font: font({ bold: true, color: { rgb: 'FFFFFF' } }), fill: fill('1F5C4A'), alignment: al('center'), border }, head: { font: font({ bold: true, color: { rgb: 'FFFFFF' } }), fill: fill('2E3B36'), alignment: al('center'), border },
+    mid: { font: font(), alignment: al('center'), border }, left: { font: font(), alignment: al('left'), border }, bold: { font: font({ bold: true }), alignment: al('center'), border }, total: { font: font({ bold: true }), fill: fill('DDEFE7'), alignment: al('center'), border },
+    side: { font: font({ bold: true }), alignment: { horizontal: 'right', vertical: 'center' } }, soft: { font: font({ bold: true, color: { rgb: '595959' } }), alignment: { horizontal: 'right', vertical: 'bottom' } },
+    cell: f9(), link: f9({ bold: true, underline: true, color: { rgb: '9C0006' } }), none: { ...f9(), fill: fill('F7F7F7') }, zebra: 'F3F8F6' };
+})();
+const HUES = ['B4CCE4', 'C6E0B4', 'F8CBAD', 'FFE699', 'D9C3EA', 'BDD7EE', 'F0B8B8', 'C9E3D8', 'F4B183', 'D6DCE4', 'E2D3B5', 'CFE8E8'];   // one per component
+// The columns that say which unit a row is. When units are named by their address, the street has its own column.
+function unitColumns(X) {
+  const named = X.p.units.filter(u => /^\d+[A-Z]?\s+[A-Za-z]/.test(u.label)).length > X.p.units.length / 2, added = u => u.added ? ' (added on site)' : '';
+  const cols = named ? [['Unit Address', 22, u => u.label + added(u)], ['Street', 17, u => X.isB(u) ? '' : u.label.replace(/^\S+\s+/, '')]] : [['Unit', 13, u => u.label + added(u)], ['Address', 27, u => u.desc || '']];
+  return { cols, note: u => named && u.desc && u.desc !== u.label ? u.desc : '', lines: u => Math.max(...cols.map(([, w, f]) => linesFor(f(u), w * 1.2))) };
+}
+// "unit|component" for everything done: a result, a note or a photo
+function activity(M) {
+  const did = new Set();
+  for (const o of M.obs) if (o.value || o.conflict || (o.notes || '').trim() || o.photos.length) did.add(o.unit + '|' + o.component);
+  for (const ph of M.photos) if (!ph.dt && ph.component) did.add(ph.unit + '|' + ph.component);
+  return did;
 }
 
+function unitsSheet(M, X) {
+  const { p } = X, G = grid(), { put } = G, viPhotos = M.photos.filter(ph => !ph.dt), did = activity(M), UC = unitColumns(X), rows = X.inOrder, comps = p.components;
+  const headOf = c => `${/^sliding glass door$/i.test(c) ? 'SGD' : c} VI`;
+  const wins = comps.filter(c => X.mSet.has(c) && /window/i.test(c));
+  const whoAt = new Map(), who = (u, i) => { if (!i) return; if (!whoAt.has(u)) whoAt.set(u, new Set()); whoAt.get(u).add(i); };
+  for (const o of M.obs) (o.inspectors || []).forEach(i => who(o.unit, i));
+  for (const ph of viPhotos) who(ph.unit, ph.initials);
+  const lead = [['Ref #', 6.7], ...UC.cols, ['Visit', 19], ['Inspector', 11], ...(wins.length ? [['Windows', 9]] : [])];
+  const cG = lead.length, c0 = cG + 1, cE = c0 + comps.length - 1, cAny = cE + 2, H = 5, R0_ = H + 1, last = R0_ + rows.length - 1, tr = last + 1, heights = [];
+  put(0, 0, `${p.number}${p.name ? ' ' + p.name : ''} – Testing Summary`, TS.title); heights[0] = { hpt: 20 };
+  put(1, 0, `Activities performed at each unit.  1 = activity performed;  blank = not performed.  Combined ${dotDate(M.meta.exportedAt)} from ${M.meta.inspectors.join(', ')}. Filled in from the app: do not edit by hand.`, TS.sub);
+  lead.forEach(([t], c) => put(H, c, t, TS.head));
+  // the days on site: when the photos were taken (results are often finished off later, in the office)
+  const taken = viPhotos.map(ph => ph.shotAt || ph.takenAt).filter(Boolean), span = dateSpan(taken.length ? taken : M.obs.filter(o => o.updatedAt && o.inspector).map(o => o.updatedAt));
+  comps.forEach((c, i) => { put(H - 1, c0 + i, i ? '' : `Visual Inspections (${span})`, TS.band); put(H, c0 + i, headOf(c), TS.head); });
+  put(H, cAny, 'Any activity performed?', TS.head); heights[H] = { hpt: 42 };
+  rows.forEach((u, i) => {
+    const r = R0_ + i, z = s => i % 2 ? { ...s, fill: TS.fill(TS.zebra) } : s, note = UC.note(u); let c = 0;
+    put(r, c++, i + 1, z(TS.mid)); UC.cols.forEach(([, , f], k) => put(r, c++, f(u), z(TS.left), k ? null : { note }));
+    put(r, c++, visitOf(u), z(TS.mid)); put(r, c++, [...(whoAt.get(u.label) || [])].sort().join(', '), z(TS.mid));
+    if (wins.length) put(r, c++, wins.reduce((n, w) => n + (p.inst[u.label + '|' + w] || []).length, 0) || '', z(TS.mid));
+    let any = 0; comps.forEach((k, j) => { const v = did.has(u.label + '|' + k); if (v) any = 1; put(r, c0 + j, v ? 1 : '', z(TS.mid)); });
+    put(r, cAny, { t: 'n', v: any, f: `IF(SUM(${colName(c0)}${r + 1}:${colName(cE)}${r + 1})>0,1,0)` }, z(TS.bold));
+    if (UC.lines(u) > 1) heights[r] = { hpt: 13 * UC.lines(u) + 2 };
+  });
+  const sum = c => { const cl = colName(c); let v = 0; for (let r = R0_; r <= last; r++) { const x = G.ws[cl + (r + 1)]; if (x && x.t === 'n') v += x.v; } put(tr, c, { t: 'n', v, f: `SUM(${cl}${R0_ + 1}:${cl}${last + 1})` }, TS.total); };
+  for (let c = 0; c < cG; c++) if (wins.length && c === cG - 1) sum(c); else put(tr, c, c === 1 ? 'TOTAL' : '', TS.total);
+  for (let c = c0; c <= cE; c++) sum(c); sum(cAny);
+  const ws = G.done(); box(ws, H - 1, c0, H - 1, cE);
+  for (const [a, b] of [[0, cG - 1], [c0, cE], [cAny, cAny]]) { box(ws, H, a, H, b); box(ws, R0_, a, last, b); box(ws, tr, a, tr, b); }
+  ws['!merges'] = cE > c0 ? [{ s: { r: H - 1, c: c0 }, e: { r: H - 1, c: cE } }] : []; ws['!rows'] = heights;
+  ws['!cols'] = [...lead.map(([, w]) => ({ wch: w })), { wch: 1.3 }, ...comps.map(c => ({ wch: Math.min(25, Math.max(9, headOf(c).length + 3)) })), { wch: 1.3 }, { wch: 26 }];
+  return { ws, fin: { freeze: [R0_, 2], print: { titles: [H - 1, H] }, cf: [{ ref: `${colName(c0)}${R0_ + 1}:${colName(cE)}${last + 1}`, rules: [['one', '=1']] }] } };
+}
+
+const MATRIX = 'DATA SET';   // the sheet's name in the firm's testing summaries
 function matrixSheet(M, X, pages) {
-  const { p } = X, G = grid(), { put } = G, merges = [], heights = [];
-  const units = X.inOrder.filter(u => (X.byUnit.get(u.label) || []).some(o => !o.general && (o.value || o.conflict || o.photos.length || (o.notes || '').trim())));
-  const groups = [];
-  let k = 0;
-  for (const c of p.components) {
-    const ds = p.defects.filter(d => d.component === c && !X.typed(d)); if (!ds.length) continue;
-    groups.push({ c, ds, rgb: BANDS[k++ % BANDS.length] });
-  }
-  const lead = [['Unit', 13], ['Address / description', 28], ['Visit', 13]], c0 = lead.length, W = 24;
-  const T = 3, B = T + 3, R0_ = B + 3, last = R0_ + Math.max(units.length, 1) - 1;
-  put(0, 0, `${p.number}${p.name ? '  ' + p.name : ''}`, SX.title); heights[0] = { hpt: 21 };
-  put(1, 0, 'Defect matrix. Photo number = defective (click to open the photo, or all of them when there are several); 1 = defective, no photo; 0 = not defective; NA = doesn’t exist at the unit; NR = not able to be recorded. Yellow = conflict not resolved yet. Blue outline = changed in the office review.', SX.sub);
-  const dark = with_(SX.head, { alignment: { ...SX.head.alignment, horizontal: 'right' } });
-  ['Units defective', 'Units observed', '% defective'].forEach((t, i) => { for (let c = 0; c < c0; c++) put(T + i, c, c === 0 ? t : '', dark); merges.push({ s: { r: T + i, c: 0 }, e: { r: T + i, c: c0 - 1 } }); });
-  lead.forEach(([t], c) => { for (let r = B; r < R0_; r++) put(r, c, r === B ? t : '', SX.head); merges.push({ s: { r: B, c }, e: { r: R0_ - 1, c } }); });
+  const { p } = X, G = grid(), { put } = G, merges = [], heights = [], did = activity(M), UC = unitColumns(X), ref = new Map(X.inOrder.map((u, i) => [u, i + 1]));
+  const units = X.inOrder.filter(u => p.components.some(c => did.has(u.label + '|' + c))), groups = [];
+  for (const c of p.components) { const ds = p.defects.filter(d => d.component === c && !X.typed(d)); if (ds.length) groups.push({ c, ds, hue: HUES[groups.length % HUES.length] }); }
+  const lead = [['Ref #', 6.7], ...UC.cols, ['Visit', 25]], c0 = lead.length, cV = c0 - 1, W = 21.3;
+  const B = 4, T = B + 3, HD = T + 3, R0_ = HD + 1, last = R0_ + Math.max(units.length, 1) - 1;   // component, code, defect; three totals; unit headings
+  put(0, 0, `${p.number}${p.name ? ' ' + p.name : ''} – Defect Matrix`, TS.title); heights[0] = { hpt: 20 };
+  put(1, 0, 'Units with any activity (from the SUMMARY).  Photo # (links to the photo) = defect observed;  1 = defect observed, no photo linked;  0 = no defect;  NA = condition does not exist;  NR = exists but not recordable.  Windows, doors and decks: any defective item makes the unit defective; hover for which items.', TS.sub);
+  put(2, 0, `Yellow = the inspectors disagree and it isn’t settled yet.${M.meta.reviewed ? '  Blue outline = changed in the office review.' : ''}`, TS.sub);
+  put(B + 1, cV, 'Code', TS.soft); put(B + 2, cV, 'Defect', TS.soft); ['Units defective', 'Units observed (1 + 0)', '% defective'].forEach((t, i) => put(T + i, cV, t, TS.side));
+  lead.forEach(([t], c) => put(HD, c, t, TS.head));
   units.forEach((u, i) => {
-    const r = R0_ + i, desc = [u.desc, u.added ? '(added on site)' : ''].filter(Boolean).join(' ');
-    put(r, 0, u.label, with_(SX.mid, { font: { ...SX.mid.font, bold: true } })); put(r, 1, desc, SX.cell);
-    put(r, 2, visitOf(u), SX.mid);
-    heights[r] = { hpt: 12 * Math.max(2, linesFor(desc, 28)) + 4 };
+    const r = R0_ + i, note = UC.note(u); let c = 0; put(r, c++, ref.get(u), TS.mid); UC.cols.forEach(([, , f], k) => put(r, c++, f(u), TS.left, k ? null : { note })); put(r, c, visitOf(u), TS.mid);
+    heights[r] = { hpt: Math.max(30, 13 * UC.lines(u) + 4) };
   });
   // a cell with a photo number is any text other than NA or NR (projects that didn't use the app have other file names)
   const tally = (rg, vis) => { const on = vis ? `(LEN(${vis})>0)*` : ''; return {   // vis: only the units with a visit
     photo: `SUMPRODUCT(${on}ISTEXT(${rg})*(LEN(${rg})>0)*(${rg}<>"NA")*(${rg}<>"NR"))`, one: `SUMPRODUCT(${on}ISNUMBER(${rg})*(${rg}=1))`, zero: `SUMPRODUCT(${on}ISNUMBER(${rg})*(${rg}=0))` }; };
   let c = c0, tall = 2; const cols = [];
   for (const g of groups) {
-    const from = c, hd = with_(SX.head, { fill: { patternType: 'solid', fgColor: { rgb: g.rgb } } });
-    const soft = with_(hd, { font: { ...SX.head.font, color: { rgb: '15201C' } }, fill: { patternType: 'solid', fgColor: { rgb: mix(g.rgb, .72) } } });
+    const hue = sz => ({ font: { name: FONT, sz, bold: true }, fill: TS.fill(g.hue), alignment: TS.mid.alignment, border: TS.border }), num = { ...TS.cell, fill: TS.fill('FFFFFF') };
+    g.from = c;
     for (const d of g.ds) {
       const cl = colName(c), rg = `${cl}${R0_ + 1}:${cl}${last + 1}`; let bad = 0, seen = 0, badS = 0, seenS = 0, noPh = 0, yes = 0, conf = 0;
       units.forEach((u, i) => {
         const r = R0_ + i, x = X.appliesTo(u, d.component) ? cellFor(X, u.label, d) : null;
-        if (!x) { put(r, c, '', X.appliesTo(u, d.component) ? SX.mid : with_(SX.mid, { fill: { patternType: 'solid', fgColor: { rgb: 'F1F3F2' } } })); return; }
-        const note = cellNote(X, x, d);
-        let s = SX.mid, v = x.value === '1' && x.photos.length ? twoLines(x.photos[0].name) : x.value === '1' ? 1 : x.value === '0' ? 0 : x.value, o = { note };
-        const sc = visitOf(u) ? 1 : 0;
+        const blank = did.has(u.label + '|' + d.component) ? TS.cell : TS.none;   // grey = that component wasn't inspected at the unit
+        if (!x) { put(r, c, '', blank); return; }
+        const note = cellNote(X, x, d), hit = x.value === '1' && x.photos.length;
+        let s = hit ? TS.link : x.value === '' ? blank : TS.cell, o = { note };
+        const v = hit ? twoLines(x.photos[0].name) : x.value === '1' ? 1 : x.value === '0' ? 0 : x.value, sc = visitOf(u) ? 1 : 0;
         if (x.value === '1') { bad++; seen++; badS += sc; seenS += sc; if (!x.photos.length) noPh++; else if (x.photos.some(ph => ph.confirmed)) yes++; } else if (x.value === '0') { seen++; seenS += sc; }
         if (x.conflict) conf++;
-        if (x.value === '1' && x.photos.filter(ph => ph.path).length > 1) { const f = pageName(u.label, d); pages.set(f, () => viewerPage(p, u.label, d, x)); o = { note, link: PV_DIR + '/' + f, tip: `Open all ${x.photos.length} photos` }; }
-        else if (x.value === '1' && x.photos.length) o = { note, link: (x.photos.find(ph => ph.path) || {}).path, tip: x.photos[0].name };
-        if (x.conflict) s = with_(SX.mid, { fill: ST.conflict.fill, border: ST.conflict.border });
-        else if (x.office) s = with_(SX.mid, { border: { top: line('medium', '2F75B5'), bottom: line('medium', '2F75B5'), left: line('medium', '2F75B5'), right: line('medium', '2F75B5') } });
+        if (hit && x.photos.filter(ph => ph.path).length > 1) { const f = pageName(u.label, d); pages.set(f, () => viewerPage(p, u.label, d, x)); o = { note, link: PV_DIR + '/' + f, tip: `Open all ${x.photos.length} photos` }; }
+        else if (hit) o = { note, link: (x.photos.find(ph => ph.path) || {}).path, tip: x.photos[0].name };
+        if (x.conflict) s = { ...s, fill: ST.conflict.fill, border: ST.conflict.border };
+        else if (x.office) { const L = line('medium', '2F75B5'); s = { ...s, border: { top: L, bottom: L, left: L, right: L } }; }
         put(r, c, v, s, o);
       });
-      put(T, c, { t: 'n', v: bad, f: `${tally(rg).one}+${tally(rg).photo}` }, with_(hd, {}));
-      put(T + 1, c, { t: 'n', v: seen, f: `${cl}${T + 1}+${tally(rg).zero}` }, with_(hd, {}));
-      put(T + 2, c, { t: 'n', v: seen ? bad / seen : 0, f: `IF(${cl}${T + 2}=0,0,${cl}${T + 1}/${cl}${T + 2})`, z: '0%' }, with_(hd, {}));
-      put(B, c, c === from ? g.c : '', with_(hd, { font: { ...SX.head.font, sz: 11 } }));
-      put(B + 1, c, d.code || '', soft);
-      const label = d.label + (d.added ? ' (added on site)' : ''); put(B + 2, c, label, with_(soft, { font: { ...soft.font, bold: false } })); tall = Math.max(tall, linesFor(label, W));
-      cols.push({ d, cl, bad, seen, badS, seenS, noPh, yes, conf }); c++;
+      put(B, c, c === g.from ? g.c.toUpperCase() : '', hue(10)); put(B + 1, c, d.code || '', hue(9));
+      const label = d.label + (d.added ? ' (added on site)' : ''); put(B + 2, c, label, { ...hue(9), font: { name: FONT, sz: 9 } }); tall = Math.max(tall, linesFor(label, W));
+      put(T, c, { t: 'n', v: bad, f: `${tally(rg).one}+${tally(rg).photo}` }, { ...TS.total, font: { name: FONT, sz: 9, bold: true } });
+      put(T + 1, c, { t: 'n', v: seen, f: `${cl}${T + 1}+${tally(rg).zero}` }, num);
+      put(T + 2, c, seen ? { t: 'n', v: bad / seen, f: `IF(${cl}${T + 2}=0,"",${cl}${T + 1}/${cl}${T + 2})`, z: '0%' } : { t: 's', v: '', f: `IF(${cl}${T + 2}=0,"",${cl}${T + 1}/${cl}${T + 2})`, z: '0%' }, num);
+      put(HD, c, '', TS.head); cols.push({ d, cl, bad, seen, badS, seenS, noPh, yes, conf }); c++;
     }
-    if (c - 1 > from) merges.push({ s: { r: B, c: from }, e: { r: B, c: c - 1 } });
-    g.from = from; g.to = c - 1;
+    g.to = c - 1; if (g.to > g.from) merges.push({ s: { r: B, c: g.from }, e: { r: B, c: g.to } });
   }
-  heights[B] = { hpt: 20 }; heights[B + 2] = { hpt: 12 * Math.min(tall, 12) + 6 };
-  const ws = G.done();
-  box(ws, T, 0, T + 2, c0 - 1); box(ws, B, 0, R0_ - 1, c0 - 1); if (units.length) box(ws, R0_, 0, last, c0 - 1);
-  for (const g of groups) { box(ws, T, g.from, T + 2, g.to); for (let r = B; r < R0_; r++) box(ws, r, g.from, r, g.to); }
+  heights[B] = { hpt: 24 }; heights[B + 2] = { hpt: Math.max(40, 12 * Math.min(tall, 12) + 6) }; heights[HD] = { hpt: 18 };
+  const ws = G.done(); box(ws, HD, 0, HD, c0 - 1); if (units.length) box(ws, R0_, 0, last, c0 - 1);
+  for (const g of groups) { for (let r = B; r < T; r++) box(ws, r, g.from, r, g.to); box(ws, T, g.from, T + 2, g.to); box(ws, HD, g.from, HD, g.to); }
   if (units.length && c > c0) box(ws, R0_, c0, last, c - 1);
   ws['!merges'] = merges; ws['!rows'] = heights; ws['!cols'] = [...lead.map(([, w]) => ({ wch: w })), ...Array.from({ length: c - c0 }, () => ({ wch: W }))];
-  return { ws, mx: { cols, t: T, r0: R0_ + 1, r1: last + 1, tally }, fin: { freeze: [R0_, 1], print: { titles: [T, R0_ - 1], cols: [0, 0], paper: 17 }, cf: c > c0 && units.length ? [{ ref: `${colName(c0)}${R0_ + 1}:${colName(c - 1)}${last + 1}`, rules: [['na', '="NA"'], ['nr', '="NR"'], ['bad', '=1'], ['ok', '=0'], ['bad', 'text']] }] : [] } };
+  return { ws, mx: { cols, vis: colName(cV), t: T, r0: R0_ + 1, r1: last + 1, tally }, fin: { freeze: [R0_, c0], print: { titles: [B, HD], cols: [0, 1], paper: 17 }, cf: c > c0 && units.length ? [{ ref: `${colName(c0)}${R0_ + 1}:${colName(c - 1)}${last + 1}`, rules: [['na', '="NA"'], ['nr', '="NR"'], ['bad', '=1'], ['ok', '=0'], ['bad', 'text']] }] : [] } };
 }
 // The hover note: who recorded what, each window or door, the other photos, and what the office decided.
 function cellNote(X, x, d) {
-  const out = [];
+  const out = x.photos.length > 1 ? [`${x.photos.length} photos prove this defect: click to see them all.`] : [], rest = [];
   for (const o of x.L) {
-    const it = itemOfObs(X, o, d), res = o.value === '' ? (o.conflict ? 'conflict: ' + (o.parties || []).map(z => `${z.by} ${z.v}`).join(', ') : 'no result') : o.value;
-    if (it) out.push(`${it}: ${res}${o.value === '1' && o.photos.length ? ` (photo ${o.photos.map(ph => shortNo(ph.name).split(' ').pop()).join(', ')})` : ''}`);
-    else if (o.conflict === 'Unresolved') out.push('Conflict: ' + (o.parties || []).map(z => `${z.by} ${z.v}`).join(', '));
-    if (o.office && o.office.applied) out.push(`Office (${o.office.by}, ${dotDate(o.office.t)}): ${o.office.from || 'blank'} changed to ${o.office.to}`);
-    if (o.office && o.office.question) out.push(`Open question (${o.office.question.by}): ${o.office.question.text.replace(/^Question: /, '')}`);
+    const it = itemOfObs(X, o, d), n = (o.notes || '').trim(), says = (o.parties || []).map(z => `${z.by} ${z.v}`).join(', ');
+    if (it) out.push(`${it}: ${o.value || (o.conflict ? 'conflict: ' + says : 'no result')}${o.value === '1' && o.photos.length ? `  (photo ${o.photos.map(ph => shortNo(ph.name).split(' ').pop()).join(', ')})` : ''}${n ? ' – ' + n : ''}`);
+    else { if (o.conflict === 'Unresolved') out.push('Conflict: ' + says); if (n) rest.push('Notes: ' + n); }
+    if (o.office && o.office.applied) rest.push(`${it ? it + ': o' : 'O'}ffice (${o.office.by}, ${dotDate(o.office.t)}): ${o.office.from || 'blank'} changed to ${o.office.to}`);
+    if (o.office && o.office.question) rest.push(`Open question (${o.office.question.by}): ${o.office.question.text.replace(/^Question: /, '')}`);
   }
-  if (x.photos.length > 1) out.push(`${x.photos.length} photos: click to see them all.`);
-  const notes = x.L.filter(o => (o.notes || '').trim()).map(o => o.notes.trim()).join('\n'); if (notes) out.push('Notes: ' + notes);
-  return out.join('\n');
+  return [...out, ...rest].join('\n');
 }
 
 /* ---------------- counts, and the defects no photo supports ----------------
    The numbers a report quotes: "exists at N of M units", for the units on the schedule and the others separately, each
-   traceable to the photos in the defect matrix. Live formulas on the DEFECT MATRIX sheet, so they can't drift from it. */
+   traceable to the photos in the defect matrix. Live formulas on the DATA SET sheet, so they can't drift from it. */
 function countsSheet(M, X, mx) {
   const { p } = X, G = grid(), { put } = G, H = 3, R0_ = H + 2;
   put(0, 0, `${p.number}${p.name ? '  ' + p.name : ''}`, SX.title);
-  put(1, 0, 'Counts by unit for each condition, taken from the DEFECT MATRIX sheet. A unit counts once, however many windows, doors or photos. “Confirmed” = the office review says a photo proves it. “Scheduled” = units with an entry in the Visit column.', SX.sub);
+  put(1, 0, 'Counts by unit for each condition, taken from the DATA SET sheet. A unit counts once, however many windows, doors or photos. “Confirmed” = the office review says a photo proves it. “Scheduled” = units with an entry in the Visit column.', SX.sub);
   const groups = [['Condition', 0, 2], ['Scheduled units', 3, 5], ['Other units', 6, 8], ['All units', 9, 11], ['Defective units, by support', 12, 14], ['', 15, 15]];
   const heads = ['Component', 'Code', 'Condition', 'Defective', 'Observed', '%', 'Defective', 'Observed', '%', 'Defective', 'Observed', '%', 'Photo confirmed', 'Photo not checked yet', 'No supporting photo', 'Conflicts not resolved'];
   const merges = groups.filter(([, a, b]) => b > a).map(([, a, b]) => ({ s: { r: H, c: a }, e: { r: H, c: b } }));
   groups.forEach(([t, a, b]) => { for (let c = a; c <= b; c++) put(H, c, c === a ? t : '', SX.head); });
   const sub = with_(SX.total, { alignment: { ...SX.total.alignment, wrapText: true } }); heads.forEach((t, c) => put(H + 1, c, t, sub));
-  const q = `'DEFECT MATRIX'!`, heights = [{ hpt: 21 }]; heights[H + 1] = { hpt: 40 };
+  const q = `'${MATRIX}'!`, heights = [{ hpt: 21 }]; heights[H + 1] = { hpt: 40 };
   mx.cols.forEach(({ d, cl, bad, seen, badS, seenS, noPh, yes, conf }, i) => {
-    const r = R0_ + i, e = r + 1, rg = `${q}$${cl}$${mx.r0}:$${cl}$${mx.r1}`, vis = `${q}$C$${mx.r0}:$C$${mx.r1}`;
+    const r = R0_ + i, e = r + 1, rg = `${q}$${cl}$${mx.r0}:$${cl}$${mx.r1}`, vis = `${q}$${mx.vis}$${mx.r0}:$${mx.vis}$${mx.r1}`;
     const n = (c, v, f) => put(r, c, { t: 'n', v, f }, SX.mid);
     put(r, 0, d.component, SX.cell); put(r, 1, d.code || '', SX.mid); put(r, 2, d.label, SX.cell); heights[r] = { hpt: 12 * linesFor(d.label, 48) + 4 };
     n(3, badS, `${mx.tally(rg, vis).one}+${mx.tally(rg, vis).photo}`); n(4, seenS, `D${e}+${mx.tally(rg, vis).zero}`);
@@ -289,8 +286,8 @@ function buildCombinedWorkbook(M) {
   const addFront = (name, x) => { wb.Sheets[name] = x.ws; wb.SheetNames.unshift(name); fin[name] = x.fin; };
   const mat = matrixSheet(M, X, pages), np = noPhotoSheet(M, X);
   wb.Sheets['Defects Without Photo'] = np.ws; wb.SheetNames.push('Defects Without Photo');
-  addFront('COUNTS', countsSheet(M, X, mat.mx)); addFront('DEFECT MATRIX', mat); addFront('SUMMARY', unitsSheet(M, X));
-  const order = ['SUMMARY', 'DEFECT MATRIX', 'COUNTS', 'Defects Without Photo', 'Conflicts', 'Totals by Condition'];
+  addFront('COUNTS', countsSheet(M, X, mat.mx)); addFront('DATA SET', mat); addFront('SUMMARY', unitsSheet(M, X));
+  const order = ['SUMMARY', 'DATA SET', 'COUNTS', 'Defects Without Photo', 'Conflicts', 'Totals by Condition'];
   wb.SheetNames = [...order.filter(n => wb.Sheets[n]), ...wb.SheetNames.filter(n => !order.includes(n))];
   // headings on the detail sheets
   for (const n of wb.SheetNames) {
@@ -314,11 +311,11 @@ function buildCombinedWorkbook(M) {
 
 // Adds what the spreadsheet library can't write: frozen headings, cell colours that follow the values, print settings.
 const DXF = {
-  bad: '<dxf><font><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFF8CBAD"/></patternFill></fill></dxf>',
+  bad: '<dxf><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>',
   ok: '<dxf><font><color rgb="FF375623"/></font><fill><patternFill><bgColor rgb="FFE2EFDA"/></patternFill></fill></dxf>',
-  na: '<dxf><font><color rgb="FF7F7F7F"/></font><fill><patternFill><bgColor rgb="FFEDEDED"/></patternFill></fill></dxf>',
-  nr: '<dxf><font><color rgb="FF7F6000"/></font><fill><patternFill><bgColor rgb="FFFFE0A3"/></patternFill></fill></dxf>',
-  one: '<dxf><fill><patternFill><bgColor rgb="FFE2EFDA"/></patternFill></fill></dxf>',
+  na: '<dxf><font><color rgb="FFA6A6A6"/></font></dxf>',
+  nr: '<dxf><font><color rgb="FFC65911"/></font><fill><patternFill><bgColor rgb="FFFCE4D6"/></patternFill></fill></dxf>',
+  one: '<dxf><font><color rgb="FF1F5C4A"/></font><fill><patternFill><bgColor rgb="FFC6E0B4"/></patternFill></fill></dxf>',
 };
 const DXF_AT = Object.fromEntries(Object.keys(DXF).map((k, i) => [k, i]));
 async function finishWorkbook(wb, fin) {

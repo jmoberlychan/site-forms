@@ -355,6 +355,7 @@ function buildWorkbookFromModel(M) {
       totO.push({ t: 'n', v: b, f: `COUNTIF(${rg},1)+COUNTIF(${rg},0)` });
       totP.push({ t: 'n', v: b ? a / b : 0, f: `IF(${cl}${endU + 2}=0,0,${cl}${endU + 1}/${cl}${endU + 2})`, z: '0%' });
     });
+    if (!rowsIn.length) for (const c of [...totD, ...totO, ...totP]) if (c && c.f) delete c.f;   // no rows: a formula would count its own cell
     mRows.push(totD, totO, totP);
     const ws = XLSX.utils.aoa_to_sheet(capCells(mRows));
     ws['!merges'] = merges;
@@ -447,11 +448,11 @@ function buildWorkbookFromModel(M) {
     ['Built from'], ...(M.meta.sources || []).map(s => [s.by, `${s.file} (exported ${new Date(s.at).toISOString().slice(0, 16).replace('T', ' ')})`]), [],
     ['How to read this workbook'],
     ['Combined', 'Built by the Site Defects Combine page from each inspector’s newest spreadsheet and the office review. It is rebuilt from scratch on every run, so don’t edit results here: change them in the app or the photo viewer, or resolve conflicts on the Conflicts sheet.'],
-    ['SUMMARY', 'Every unit in visit order and the activities done there (1 = done), with the number of windows and doors, who was there and totals.'],
-    ['DEFECT MATRIX', 'Units with results down the side, conditions across the top by component. A defect shows its proof photo’s number: click it to open the photo, or a page with all of them when there are several (that page is in the Photo viewer folder). A 1 is a defect with no supporting photo. Point at a cell for who recorded what, each window or door, and notes. Measurements and other typed answers are on the other matrices.'],
+    ['SUMMARY', 'Every unit in visit order and the activities done there (1 = done), with the number of windows, who was there and totals.'],
+    ['DATA SET', 'Units with results down the side, conditions across the top by component. A defect shows its proof photo’s number: click it to open the photo, or a page with all of them when there are several (that page is in the Photo viewer folder). A 1 is a defect with no supporting photo. Point at a cell for who recorded what, each window or door, and notes. Measurements and other typed answers are on the other matrices.'],
     ['COUNTS', 'The numbers to quote: units defective and observed for each condition, separately for scheduled and other units, and how many of the defective units have a photo the office confirmed, a photo not checked yet, or no photo.'],
     ['Defects Without Photo', 'Every defect recorded with no supporting photo, including those whose photos the office review rejected.'],
-    ['Office review', 'Results changed in the office review count here and are marked: a blue outline in the DEFECT MATRIX, the “Office review” column in Observations, and the Change Log. If a later export from the field disagrees with the office, it’s raised as a conflict.'],
+    ['Office review', 'Results changed in the office review count here and are marked: a blue outline in the DATA SET, the “Office review” column in Observations, and the Change Log. If a later export from the field disagrees with the office, it’s raised as a conflict.'],
     ['Conflicts', 'Where inspectors recorded different results for the same unit and condition, the result is left BLANK and the cell is highlighted. On the Conflicts sheet, type 1, 0, NA or NR in “Resolved result” and save; the next Combine run puts it in the Unit Matrix (green). If an inspector later changes one of the disputed results, the conflict is raised again.'],
     ['Unit Matrix', 'Same layout as the paper form: units down the side, conditions across the top. Click a 1 or 0 to open its first proof photo.'],
     ...(unitsB.length ? [['Building Matrix', 'The same for buildings: one row per building, with the building components (the roof). Building photos are in Photos / Buildings / Building / Component.']] : []),
