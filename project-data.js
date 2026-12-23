@@ -160,8 +160,10 @@ function buildCombinedModel(sheets, resolutions, now, office) {
   const compOfId = id => { const b = splitCid(id).base; return b.startsWith(GENERAL_ID) ? b.split('::')[1] || '' : (defMap.get(b) || {}).component || ''; };
 
   // the photos: the newest record of each, then the office's moves (1.20.0)
+  // (a photo matrix can name photos that were never found: their path is empty, and they can't support anything)
+  const unfound = (s, ph) => s.data.source === 'matrix' && !ph.path;
   const photoBy = new Map();
-  for (const s of srcs) for (const ph of s.data.photos) if (!photoBy.has(ph.name)) photoBy.set(ph.name, s.data.photoDir ? { ...ph, away: s.data.photoDir } : { ...ph });
+  for (const s of srcs) for (const ph of s.data.photos) if (!photoBy.has(ph.name)) photoBy.set(ph.name, { ...ph, ...(s.data.photoDir ? { away: s.data.photoDir } : {}), ...(unfound(s, ph) ? { lost: true } : {}) });
   const photoConflicts = [], officeLog = [], sorted = a => [...(a || [])].sort().join(' ');
   const movedAway = new Map();   // photo name -> the move that applies
   for (const [name, m] of office.move) {
@@ -171,18 +173,19 @@ function buildCombinedModel(sheets, resolutions, now, office) {
     if (m.was && !same(field, m.was) && !same(field, m)) photoConflicts.push({ name, field, move: m });
     movedAway.set(name, m);
     Object.assign(ph, { unit: m.unit, defectIds: [...(m.ids || [])], path: m.to || ph.path, component: m.comp || compOfId((m.ids || [])[0] || '') || '', office: true });
+    if (ph.path) delete ph.lost;
     if (field.unit !== m.unit) ph.movedFrom = field.unit;
   }
   // a project set up from a matrix can keep its photos in another folder (photoDir), which a spreadsheet here can't link to:
   // their place in that folder is kept as file, and with no path nothing is linked
   for (const ph of photoBy.values()) if (ph.away) { ph.file = ph.path; ph.path = ''; }
-  const refOf = name => { const p = photoBy.get(name); return p ? { name: p.name, path: p.path } : null; };
+  const refOf = name => { const p = photoBy.get(name); return p ? { name: p.name, path: p.path, ...(p.lost ? { lost: true } : {}) } : null; };
 
   // every inspector's entries per unit + condition
   const per = new Map();
   const slot = (unit, defectId, component, general) => { const k = unit + '|' + defectId; if (!per.has(k)) per.set(k, { unit, defectId, component, general, entries: [] }); return per.get(k); };
   for (const s of srcs) for (const o of s.data.obs) {
-    const photos = (o.photos || []).filter(ph => !movedAway.has(ph.name)).map(ph => refOf(ph.name) || (s.data.photoDir ? { ...ph, path: '' } : ph));
+    const photos = (o.photos || []).filter(ph => !movedAway.has(ph.name)).map(ph => refOf(ph.name) || { ...ph, ...(unfound(s, ph) ? { lost: true } : {}), ...(s.data.photoDir ? { path: '' } : {}) });
     if (!(o.value || (o.notes && o.notes.trim()) || (o.photos || []).length)) continue;
     const x = slot(o.unit, o.defectId, o.component, o.general), at = o.updatedAt || s.data.exportedAt;
     // two spreadsheets from the same inspector (see pickSheets): the entry changed last counts, with both sets of photos and notes
@@ -210,7 +213,8 @@ function buildCombinedModel(sheets, resolutions, now, office) {
     const verdict = ph => PhotoMeta.supportOf(office, k, ph.name);
     const rejected = photos.filter(ph => verdict(ph) === 'no');
     for (const ph of rejected) { const p = photoBy.get(ph.name); if (p) (p.rejected = p.rejected || []).push(x.defectId); }
-    const good = photos.filter(ph => verdict(ph) !== 'no').map(ph => verdict(ph) === 'yes' ? { ...ph, confirmed: true } : ph);
+    const lost = photos.filter(ph => ph.lost && verdict(ph) !== 'no');
+    const good = photos.filter(ph => !ph.lost && verdict(ph) !== 'no').map(ph => verdict(ph) === 'yes' ? { ...ph, confirmed: true } : ph);
     photos.splice(0, photos.length, ...good.filter(ph => ph.confirmed), ...good.filter(ph => !ph.confirmed));
     // the photo chosen for this condition comes first: it's the one the matrices show and the report uses
     const rep = office.rep.get(k), ri = rep ? photos.findIndex(p => p.name === rep) : -1;
@@ -253,8 +257,8 @@ function buildCombinedModel(sheets, resolutions, now, office) {
         entries: parties, resolved: conflict === 'Resolved' ? value : '', note: [note, ...e.filter(z => z.n && z.n.trim()).map(z => `${z.by}: ${z.n.trim()}`)].filter(Boolean).join('\n'),
         photoNames: photos.map(p => p.name).join(', ') });
     }
-    if (!value && !conflict && !notes && !photos.length && !rejected.length && !officeInfo) continue;            // its only photos were moved elsewhere
-    obs.push({ unit: x.unit, defectId: x.defectId, component: x.component, general: x.general, value, notes, photos, rejected, conflict, office: officeInfo, parties: clash ? parties : null,
+    if (!value && !conflict && !notes && !photos.length && !rejected.length && !lost.length && !officeInfo) continue;            // its only photos were moved elsewhere
+    obs.push({ unit: x.unit, defectId: x.defectId, component: x.component, general: x.general, value, notes, photos, rejected, lost, conflict, office: officeInfo, parties: clash ? parties : null,
       recordedBy: withV.map(z => `${z.by}: ${z.v}`).join('; '), inspector: latest.by, inspectors: [...new Set(e.map(z => z.by))], updatedAt: latest.at });
   }
   for (const [name, m] of movedAway) {

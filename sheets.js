@@ -158,7 +158,7 @@ function buildWorkbookFromModel(M) {
   const getO = (u, d) => obsMap.get(u + '|' + d);
   // a result or typed answer as a cell: numbers as numbers, nothing as an empty cell
   const valCell = (d, v) => { if (v == null || v === '') return null; if (typed(d)) { if (d.answer === 'number' && v !== 'NA' && v !== 'NR' && v !== '' && Number.isFinite(+v)) return { t: 'n', v: +v }; return v; } return cellVal(v); };
-  const allObs = M.obs.filter(o => o.value || (o.notes && o.notes.trim()) || o.photos.length || o.conflict || o.office || (o.rejected || []).length);
+  const allObs = M.obs.filter(o => o.value || (o.notes && o.notes.trim()) || o.photos.length || o.conflict || o.office || (o.rejected || []).length || (o.lost || []).length);
   const unitOrder = new Map(p.units.map((u, i) => [u.label, i]));
   const defOrder = new Map(p.defects.map((d, i) => [d.id, i]));
   const compOrder = new Map(p.components.map((c, i) => [c, i]));
@@ -422,7 +422,7 @@ function buildWorkbookFromModel(M) {
     const gen = (ph.defectIds || []).filter(id => String(id).startsWith('_general::')).map(id => { const { base, n } = splitCid(id), c = String(base).split('::')[1]; return { id, label: 'General photo (' + c + (n ? ' · ' + itemName(ph.unit, c, n) : '') + ')', general: true }; });
     const ds = [...(ph.defectIds || []).filter(id => !String(id).startsWith('_general::')).map(id => { const d = defById.get(baseOf(id)), n = itemOf(id); return d ? { ...d, id, label: (n ? itemName(ph.unit, d.component, n) + ': ' : '') + d.label } : null; }).filter(Boolean), ...gen];
     pRows.push([hyperlink(ph.name, ph.path), ph.kind === 'video' ? 'Video' : 'Photo', ph.origName || '', ph.unit, ph.component, ds.map(d => d.label + ((ph.rejected || []).includes(d.id) ? ' (office review: doesn’t support it)' : '')).join('; ') || ph.dtLabel || '(not linked)',   // 1.19.0: destructive testing photos say what they show
-      ds.map(d => { if (d.general) return '–'; const o = getO(ph.unit, d.id); return o ? (o.conflict === 'Unresolved' ? 'conflict' : (o.value || '–')) : '–'; }).join('; '), new Date(ph.shotAt || ph.takenAt), ph.initials || '', (ph.away && ph.file ? `${ph.away}/${ph.file}` : ph.path).replace(/\/[^/]+$/, ''), ph.takenDuring && ph.takenDuring !== ph.component ? ph.takenDuring : '', ph.movedFrom || '',
+      ds.map(d => { if (d.general) return '–'; const o = getO(ph.unit, d.id); return o ? (o.conflict === 'Unresolved' ? 'conflict' : (o.value || '–')) : '–'; }).join('; '), new Date(ph.shotAt || ph.takenAt), ph.initials || '', ph.lost ? '(photo not found)' : (ph.away ? `${ph.away}/${ph.file}` : ph.path).replace(/\/[^/]+$/, ''), ph.takenDuring && ph.takenDuring !== ph.component ? ph.takenDuring : '', ph.movedFrom || '',
       // 1.13.0: where it was taken, and the device; "Added to app" only for ＋ Library photos taken earlier
       ph.geo ? +ph.geo.lat.toFixed(7) : '', ph.geo ? +ph.geo.lon.toFixed(7) : '', ph.geo && ph.geo.acc != null ? Math.round(ph.geo.acc) : '', ph.device || '', ph.shotAt ? new Date(ph.takenAt) : '']);
   }
@@ -451,7 +451,7 @@ function buildWorkbookFromModel(M) {
     ['SUMMARY', 'Every unit in visit order and the activities done there (1 = done), with the number of windows, who was there and totals.'],
     ['DATA SET', 'Units with results down the side, conditions across the top by component. A defect shows its proof photo’s number: click it to open the photo, or a page with all of them when there are several (that page is in the Photo viewer folder). A 1 is a defect with no supporting photo. Point at a cell for who recorded what, each window or door, and notes. Measurements and other typed answers are on the other matrices.'],
     ['COUNTS', 'The numbers to quote: units defective and observed for each condition, separately for scheduled and other units, and how many of the defective units have a photo the office confirmed, a photo not checked yet, or no photo.'],
-    ['Defects Without Photo', 'Every defect recorded with no supporting photo, including those whose photos the office review rejected.'],
+    ['Defects Without Photo', 'Every defect recorded with no supporting photo, including those whose photos the office review rejected, or whose photo is named in the project’s matrix but was never found.'],
     ['Office review', 'Results changed in the office review count here and are marked: a blue outline in the DATA SET, the “Office review” column in Observations, and the Change Log. If a later export from the field disagrees with the office, it’s raised as a conflict.'],
     ['Conflicts', 'Where inspectors recorded different results for the same unit and condition, the result is left BLANK and the cell is highlighted. On the Conflicts sheet, type 1, 0, NA or NR in “Resolved result” and save; the next Combine run puts it in the Unit Matrix (green). If an inspector later changes one of the disputed results, the conflict is raised again.'],
     ['Unit Matrix', 'Same layout as the paper form: units down the side, conditions across the top. Click a 1 or 0 to open its first proof photo.'],

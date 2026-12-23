@@ -221,12 +221,15 @@ function matrixSheet(M, X, pages) {
   return { ws, mx: { cols, vis: colName(cV), t: T, r0: R0_ + 1, r1: last + 1, tally }, fin: { freeze: [R0_, c0], print: { titles: [B, HD], cols: [0, 1], paper: 17 }, cf: c > c0 && units.length ? [{ ref: `${colName(c0)}${R0_ + 1}:${colName(c - 1)}${last + 1}`, rules: [['na', '="NA"'], ['nr', '="NR"'], ['bad', '=1'], ['ok', '=0'], ['bad', 'text']] }] : [] } };
 }
 // The hover note: who recorded what, each window or door, the other photos, and what the office decided.
+// photos the matrix of a project names, when their files were never found
+const notFound = o => (o.lost || []).length ? `The photo named in the matrix wasn’t found: ${o.lost.map(ph => shortNo(ph.name)).join(', ')}` : '';
 function cellNote(X, x, d) {
-  const out = x.photos.length > 1 ? [`${x.photos.length} photos prove this defect: click to see them all.`] : [], rest = [];
+  const out = x.photos.length > 1 ? [`${x.photos.length} photos prove this defect${x.photos.filter(ph => ph.path).length > 1 ? ': click to see them all' : ''}.`] : [], rest = [];
   for (const o of x.L) {
     const it = itemOfObs(X, o, d), n = (o.notes || '').trim(), says = (o.parties || []).map(z => `${z.by} ${z.v}`).join(', ');
     if (it) out.push(`${it}: ${o.value || (o.conflict ? 'conflict: ' + says : 'no result')}${o.value === '1' && o.photos.length ? `  (photo ${o.photos.map(ph => shortNo(ph.name).split(' ').pop()).join(', ')})` : ''}${n ? ' – ' + n : ''}`);
     else { if (o.conflict === 'Unresolved') out.push('Conflict: ' + says); if (n) rest.push('Notes: ' + n); }
+    if (notFound(o)) rest.push(notFound(o));
     if (o.office && o.office.applied) rest.push(`${it ? it + ': o' : 'O'}ffice (${o.office.by}, ${dotDate(o.office.t)}): ${o.office.from || 'blank'} changed to ${o.office.to}`);
     if (o.office && o.office.question) rest.push(`Open question (${o.office.question.by}): ${o.office.question.text.replace(/^Question: /, '')}`);
   }
@@ -262,13 +265,14 @@ function countsSheet(M, X, mx) {
   ws['!autofilter'] = { ref: `A${H + 2}:P${last + 1}` };
   return { ws, fin: { freeze: [R0_, 3], print: { titles: [H, H + 1] }, cf: mx.cols.length ? [{ ref: `O${R0_ + 1}:P${last + 1}`, rules: [['bad', '>0']] }] : [] } };
 }
+const whyNoPhoto = o => [(o.rejected || []).length ? `Office review: ${o.rejected.map(ph => shortNo(ph.name)).join(', ')} doesn’t support it` : '', notFound(o)].filter(Boolean).join('. ') || 'No photo linked';
 function noPhotoSheet(M, X) {
   const rows = [['Unit', 'Address / description', 'Component', 'Item', 'Code', 'Condition', 'Recorded by', 'Notes', 'Why']], uPos = new Map(X.inOrder.map((u, i) => [u.label, i])), dPos = new Map(X.p.defects.map((d, i) => [d.id, i])), unit = new Map(X.p.units.map(u => [u.label, u]));
   const list = M.obs.filter(o => !o.general && o.value === '1' && !o.photos.length && X.defMap.has(splitCid(o.defectId).base))
     .sort((a, b) => (uPos.get(a.unit) ?? 1e9) - (uPos.get(b.unit) ?? 1e9) || (dPos.get(splitCid(a.defectId).base) ?? 0) - (dPos.get(splitCid(b.defectId).base) ?? 0));
   for (const o of list) {
     const d = X.defMap.get(splitCid(o.defectId).base), u = unit.get(o.unit) || {};
-    rows.push([o.unit, u.desc || '', d.component, itemOfObs(X, o, d), d.code || '', d.label, o.recordedBy || (o.office ? 'Office' : ''), o.notes || '', (o.rejected || []).length ? `Office review: ${o.rejected.map(ph => shortNo(ph.name)).join(', ')} doesn’t support it` : 'No photo linked']);
+    rows.push([o.unit, u.desc || '', d.component, itemOfObs(X, o, d), d.code || '', d.label, o.recordedBy || (o.office ? 'Office' : ''), o.notes || '', whyNoPhoto(o)]);
   }
   if (!list.length) rows.push(['', 'Every defect recorded has a supporting photo.', '', '', '', '', '', '', '']);
   const ws = XLSX.utils.aoa_to_sheet(capCells(rows));

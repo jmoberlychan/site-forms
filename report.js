@@ -48,6 +48,7 @@ function makePlan({ fill, target }) {
     if (!on) continue;
     const ph = byName.get(name), s = (proves.get(name) || [])[0];
     if (!ph || ph.dt) { skipped.push(`${name}: not in the project’s spreadsheets`); continue; }
+    if (ph.lost) { skipped.push(`${name}: named in the matrix, but its file was never found`); continue; }
     if (!isPicture(name)) { skipped.push(`${name}: a video or HEIC file, which can’t go in the document`); continue; }
     if (s) { s[on].push(ph); used.add(name); continue; }
     const ids = (ph.defectIds || []).map(id => splitCid(id).base);
