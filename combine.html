@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Site Defects – Combine</title>
-<meta name="app-version" content="1.19.0">
+<meta name="app-version" content="1.20.0">
 <link rel="icon" href="icon-sgh-gradient-192.png">
 <style>
   :root { --ink: #15201C; --muted: #5C6964; --line: #CDD5D1; --paper: #F3F5F4; --card: #fff; --accent: #2C6BED; --red: #C8102E; --green: #1E7B4A; --amber: #C77700; }
@@ -59,12 +59,16 @@
     <div id="bar"><span></span></div>
     <p id="detail"></p>
     <p class="note">Close the combined spreadsheet in Excel before you start. <b>Pause</b> stops safely at any time: Resume carries on, and so does clicking Combine later (even after closing this tab or losing the connection), skipping what’s already copied. While it runs, the PC is kept from going to sleep (closing the lid still sleeps it).</p>
+    <p class="note">Next, after the review: the <a href="report.html">Report page</a> makes a Word draft and the photo matrix from the combined project.</p>
     <div id="log" class="hidden"></div>
   </div>
 </main>
 <script src="xlsx-style.min.js"></script>
+<script src="jszip.min.js"></script>
 <script src="sheets.js"></script>
 <script src="photo-meta.js"></script>
+<script src="project-data.js"></script>
+<script src="summary-sheets.js"></script>
 <script src="combine.js"></script>
 </body>
 </html>

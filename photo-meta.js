@@ -166,5 +166,87 @@
   // the size a photo had before review metadata was written into it (= its size when it's unchanged)
   const origSize = (L, name, size) => { const e = L && L.get(name); return e && e.size === size ? e.orig : size; };
 
-  root.PhotoMeta = { stateFrom, wantedFor, hasAny, stampFile, readLedger, writeLedger, origSize, info, readXmp, withXmp, segments };
+  /* ---- office decisions (1.20.0): moves, chosen photos, report picks, captions and reviewed results ----
+     Shared by the Photo Review page, the Combine page and the report, so they always agree. Events are replayed in time order:
+       move { p, unit, comp, item, ids, to, was:{unit,ids,path} }   the photo's unit and ALL its links (ids[0] decides the folder)
+       move { p, undo:true }                                         the field record applies again
+       rep  { key, p }      the photo shown for "unit|condition"     (p null = none chosen)
+       pick { p, on }       where the photo goes in the report: "body", "album" or false (true, from before, reads as "album")
+       cap  { p, text }     its caption in the report
+       sup  { key, p, v, text }       does the photo support that defect: "yes", "no" or null (not checked)
+       pursue { id, v, text }         is the condition worth pursuing: "yes", "maybe", "no" or null (id without ~n)
+       fix  { id, p | key, to, text } asks someone to correct a photo or a result
+       fixst { id, st, text }         "open" (with that person), "done" (they say it's corrected) or "closed" (the reviewer agrees)
+       rev  { key, a, v, fv, text }   fv = the field value(s) the reviewer was looking at (see fieldSig) */
+  function officeState(events) {
+    const st = { move: new Map(), rep: new Map(), pick: new Map(), cap: new Map(), rev: new Map(), sup: new Map(), pursue: new Map(), fix: new Map() };
+    for (const e of [...events].sort((a, b) => a.t - b.t || (a.by < b.by ? -1 : a.by > b.by ? 1 : 0))) applyOffice(st, e);
+    return st;
+  }
+  function applyOffice(st, e) {
+    if (e.k === 'move') st.move.set(e.p, e.undo ? { undo: true, by: e.by, t: e.t, prev: st.move.get(e.p) || null } : e);
+    else if (e.k === 'rep') st.rep.set(e.key, e.p ? e : null);
+    else if (e.k === 'pick') st.pick.set(e.p, e.on ? { ...e, on: e.on === 'body' ? 'body' : 'album' } : null);
+    else if (e.k === 'cap') st.cap.set(e.p, (e.text || '').trim());
+    else if (e.k === 'cmt' && e.flag === 'Use in report') st.pick.set(e.p, { ...e, on: 'album' });   // how it was marked before 1.20.0
+    else if (e.k === 'unflag') { const o = st.pick.get(e.p); if (o && o.k === 'cmt') st.pick.set(e.p, null); }
+    else if (e.k === 'sup') st.sup.set(e.key + '\u0001' + e.p, e.v ? e : null);
+    else if (e.k === 'pursue') st.pursue.set(e.id, e.v || e.text ? e : null);
+    else if (e.k === 'fix') { if (!st.fix.has(e.id)) st.fix.set(e.id, { ...e, st: 'open', log: [e] }); }
+    else if (e.k === 'fixst') { const x = st.fix.get(e.id); if (x) { x.st = e.st; x.log.push(e); } }
+    else if (e.k === 'rev') { const L = st.rev.get(e.key) || []; L.push(e); st.rev.set(e.key, L); }
+  }
+  const sameIds = (a, b) => [...(a || [])].sort().join('|') === [...(b || [])].sort().join('|');
+  const samePlace = (a, b) => a.unit === b.unit && sameIds(a.ids, b.ids);
+  // the move in force for a photo; conflict = a later field export put it somewhere else again
+  function moveFor(st, name, field) {
+    const m = st.move.get(name); if (!m || m.undo) return null;
+    return { m, conflict: !!(field && m.was && !samePlace(field, m.was) && !samePlace(field, m)) };
+  }
+  const fieldSig = obs => [...new Set(obs.map(o => String(o.value ?? '')).filter(v => v !== ''))].sort().join('|');
+  // where one "unit|condition" stands: status todo | ok | chg | q | conflict, value = the office's value (null = the field's)
+  function reviewOf(st, key, obs) {
+    const r = { status: 'todo', value: null, by: '', t: 0, notes: [], decided: null };
+    for (const e of st.rev.get(key) || []) {
+      if (e.a === 'accept') Object.assign(r, { status: 'ok', value: null, by: e.by, t: e.t, decided: e });
+      else if (e.a === 'change') Object.assign(r, { status: 'chg', value: e.v, by: e.by, t: e.t, decided: e });
+      else if (e.a === 'question') Object.assign(r, { status: 'q', by: e.by, t: e.t });
+      else if (e.a === 'reset') Object.assign(r, { status: 'todo', value: null, by: '', t: 0, decided: null });
+      if (e.text) r.notes.push(e);
+    }
+    const d = r.decided;
+    if (d) {
+      const now = fieldSig(obs || []);
+      const later = d.fv != null ? now !== d.fv : (obs || []).some(o => (o.updatedAt || 0) > d.t);
+      if (later && (d.a === 'accept' ? d.fv != null : now !== String(d.v))) r.status = 'conflict';
+    }
+    return r;
+  }
+  // does this photo support that defect? 'yes' | 'no' | '' (not checked)
+  const supportOf = (st, key, name) => (st.sup.get(key + '\u0001' + name) || {}).v || '';
+  // how well a defect is backed by its photos: 'yes' = at least one confirmed, 'todo' = photos nobody has checked yet, 'none' = nothing supports it
+  function backing(st, key, names) { let left = false; for (const n of names) { const v = supportOf(st, key, n); if (v === 'yes') return 'yes'; if (!v) left = true; } return left ? 'todo' : 'none'; }
+  // folder names, exactly as the app and the Combine page make them
+  function folderName(x) {
+    let n = String(x).replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || 'Unnamed';
+    n = n.replace(/[\u0000-\u001f\u007f]/g, ''); if (n.length > 40) n = n.slice(0, 40);
+    n = n.replace(/[. ]+$/, '');
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(n)) n = '_' + n;
+    return n || 'Unnamed';
+  }
+  const itemNo = id => { const m = /~(\d+)$/.exec(String(id)); return m && +m[1] > 0 ? +m[1] : null; };
+  const baseId = id => String(id).replace(/~\d+$/, '');
+  // Photos/<unit>/<component>/<item>/<name>; without links, loose in the unit's folder. compOf(id) gives a condition's component.
+  function sortedPath(project, unit, ids, compOf, name) {
+    const u = (project.units || []).find(x => x.label === unit), out = ['Photos'];
+    if (u && u.kind === 'building') out.push('Buildings');
+    out.push(folderName(unit));
+    if (ids.length) {
+      const comp = compOf(ids[0]), n = itemNo(ids[0]); out.push(folderName(comp));
+      if (n) { const it = ((project.inst || {})[unit + '|' + comp] || []).find(x => x.n === n); out.push(folderName(it ? it.label : `${comp} ${n}`)); }
+    }
+    out.push(name); return out.join('/');
+  }
+
+  root.PhotoMeta = { supportOf, backing, officeState, applyOffice, moveFor, reviewOf, fieldSig, samePlace, sortedPath, folderName, itemNo, baseId, stateFrom, wantedFor, hasAny, stampFile, readLedger, writeLedger, origSize, info, readXmp, withXmp, segments };
 })(typeof window !== 'undefined' ? window : globalThis);

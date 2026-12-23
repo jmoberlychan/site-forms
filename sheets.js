@@ -5,7 +5,7 @@
 
 /* ---------------- small helpers ---------------- */
 function linkTarget(path) { return encodeURI(path); }
-function hyperlink(text, target) { return { t: 's', v: text, l: { Target: linkTarget(target), Tooltip: 'Open photo' } }; }
+function hyperlink(text, target) { return !target ? { t: 's', v: text } : { t: 's', v: text, l: { Target: linkTarget(target), Tooltip: 'Open photo' } }; }
 function colName(n) { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
 function cellVal(v) { return v === '1' ? 1 : v === '0' ? 0 : v; }
 // 1.10.0: an item's condition id is "<condition id>~<item number>" (Window 3 of a unit: "...~3")
@@ -103,6 +103,21 @@ function diffSnapshots(prev, cur, ctx) {
   return out.sort((x, y) => order[x.change] - order[y.change] || String(x.unit).localeCompare(String(y.unit), undefined, { numeric: true }));
 }
 
+/* ---------------- the office review of one result, in words (combined spreadsheet, 1.20.0) ---------------- */
+function officeText(o) {
+  const x = o.office, day = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }, out = [];
+  if (x) {
+    if (x.applied) out.push(x.from === x.to ? `Agreed: ${x.to} (${x.by}, ${day(x.t)})` : `Changed ${x.from ? x.from.replace(/\|/g, ' / ') : 'blank'} → ${x.to} (${x.by}, ${day(x.t)})`);
+    else if (x.to != null) out.push(`Office says ${x.to} (${x.by}, ${day(x.t)}), but the field has changed since`);
+    else if (x.status === 'ok') out.push(`Accepted (${x.by}, ${day(x.t)})`);
+    else if (x.status === 'again') out.push(`Review again: changed since ${x.by} accepted it`);
+    if (x.question) out.push(`Open question (${x.question.by}): ${x.question.text.replace(/^Question: /, '')}`);
+    for (const n of x.notes || []) if (n.text && !(x.question && n.text === x.question.text)) out.push(`${n.by}: ${n.text}`);
+  }
+  if ((o.rejected || []).length) out.push(`Doesn’t support it: ${o.rejected.map(ph => ph.name.replace(/\.[^.]+$/, '')).join(', ')}`);
+  return out.join('\n');
+}
+
 /* ---------------- the workbook ---------------- */
 // model = { project:{number,name,units,components,defects}, obs:[{unit,defectId,component,general,value,notes,photos:[{name,path}],
 //   inspector,updatedAt, conflict?, recordedBy?}], photos:[{name,path,kind,origName,unit,component,defectIds,takenAt,initials,takenDuring,movedFrom}],
@@ -143,7 +158,7 @@ function buildWorkbookFromModel(M) {
   const getO = (u, d) => obsMap.get(u + '|' + d);
   // a result or typed answer as a cell: numbers as numbers, nothing as an empty cell
   const valCell = (d, v) => { if (v == null || v === '') return null; if (typed(d)) { if (d.answer === 'number' && v !== 'NA' && v !== 'NR' && v !== '' && Number.isFinite(+v)) return { t: 'n', v: +v }; return v; } return cellVal(v); };
-  const allObs = M.obs.filter(o => o.value || (o.notes && o.notes.trim()) || o.photos.length || o.conflict);
+  const allObs = M.obs.filter(o => o.value || (o.notes && o.notes.trim()) || o.photos.length || o.conflict || o.office || (o.rejected || []).length || (o.lost || []).length);
   const unitOrder = new Map(p.units.map((u, i) => [u.label, i]));
   const defOrder = new Map(p.defects.map((d, i) => [d.id, i]));
   const compOrder = new Map(p.components.map((c, i) => [c, i]));
@@ -160,7 +175,8 @@ function buildWorkbookFromModel(M) {
   if (hasItems) head.push('Item');
   head.push('Code', 'Defect condition', 'Result / answer');
   const resIdx = head.length - 1;
-  if (combined) head.push('Conflict', 'Recorded by');
+  const reviewed = combined && !!M.meta.reviewed;   // 1.20.0: somebody has reviewed the results in the office
+  if (combined) head.push('Conflict', 'Recorded by', ...(reviewed ? ['Office review'] : []));
   const confIdx = combined ? resIdx + 1 : -1;
   head.push('Notes', 'Photo count');
   for (let i = 1; i <= maxPh; i++) head.push('Photo ' + i);
@@ -176,7 +192,7 @@ function buildWorkbookFromModel(M) {
     const r = [o.unit, o.component];
     if (hasItems) r.push(n ? itemName(o.unit, o.component, n) : '');
     r.push(d.code || '', d.label, valCell(bd, o.value || ''));
-    if (combined) r.push(o.conflict || '', o.recordedBy || '');
+    if (combined) r.push(o.conflict || '', o.recordedBy || '', ...(reviewed ? [officeText(o)] : []));
     r.push(o.notes || '', o.photos.length);
     for (let i = 0; i < maxPh; i++) r.push(o.photos[i] ? hyperlink(o.photos[i].name, o.photos[i].path) : '');
     r.push(o.inspector || '', o.updatedAt ? new Date(o.updatedAt) : '', o.general ? o.defectId : baseOf(o.defectId));
@@ -184,7 +200,7 @@ function buildWorkbookFromModel(M) {
   }
   capCells(rows);
   const wsO = XLSX.utils.aoa_to_sheet(rows, { cellDates: true, dateNF: 'yyyy-mm-dd hh:mm' });
-  wsO['!cols'] = [{ wch: 14 }, { wch: 14 }, ...(hasItems ? [{ wch: 14 }] : []), { wch: 8 }, { wch: 44 }, { wch: 10 }, ...(combined ? [{ wch: 11 }, { wch: 22 }] : []), { wch: 40 }, { wch: 7 }, ...Array(maxPh).fill({ wch: 30 }), { wch: 9 }, { wch: 17 }, { wch: 30 }];
+  wsO['!cols'] = [{ wch: 14 }, { wch: 14 }, ...(hasItems ? [{ wch: 14 }] : []), { wch: 8 }, { wch: 44 }, { wch: 10 }, ...(combined ? [{ wch: 11 }, { wch: 22 }, ...(reviewed ? [{ wch: 30 }] : [])] : []), { wch: 40 }, { wch: 7 }, ...Array(maxPh).fill({ wch: 30 }), { wch: 9 }, { wch: 17 }, { wch: 30 }];
   wsO['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(rows.length - 1, 1), c: head.length - 1 } }) };
   if (combined) for (let i = 1; i < rows.length; i++) { const o = allObs[i - 1]; if (o.conflict) styleRow(wsO, i, confIdx + 1, o.conflict === 'Unresolved' ? ST.conflict : ST.resolved); }
   const lastRow = rows.length;
@@ -314,7 +330,7 @@ function buildWorkbookFromModel(M) {
         matrixCell.set(unit + '|' + id, { sheet: sheetName, addr });
         if (o && o.conflict === 'Unresolved') conf.push(addr); else if (o && o.conflict === 'Resolved') reso.push(addr);
         const cv = valCell(d, v);
-        if (cv != null && ph.length) row.push({ ...(typeof cv === 'object' ? cv : typeof cv === 'number' ? { t: 'n', v: cv } : { t: 's', v: cv }), l: { Target: linkTarget(ph[0].path), Tooltip: tipList(ph.map(x => x.name)) } });
+        if (cv != null && ph.length && ph[0].path) row.push({ ...(typeof cv === 'object' ? cv : typeof cv === 'number' ? { t: 'n', v: cv } : { t: 's', v: cv }), l: { Target: linkTarget(ph[0].path), Tooltip: tipList(ph.map(x => x.name)) } });
         else row.push(cv);
       });
       row.push({ t: 'n', v: c1, f: countOver(resCols, rr, 1) }, { t: 'n', v: c10, f: `${countOver(resCols, rr, 1)}+${countOver(resCols, rr, 0)}` }, nph);
@@ -339,6 +355,7 @@ function buildWorkbookFromModel(M) {
       totO.push({ t: 'n', v: b, f: `COUNTIF(${rg},1)+COUNTIF(${rg},0)` });
       totP.push({ t: 'n', v: b ? a / b : 0, f: `IF(${cl}${endU + 2}=0,0,${cl}${endU + 1}/${cl}${endU + 2})`, z: '0%' });
     });
+    if (!rowsIn.length) for (const c of [...totD, ...totO, ...totP]) if (c && c.f) delete c.f;   // no rows: a formula would count its own cell
     mRows.push(totD, totO, totP);
     const ws = XLSX.utils.aoa_to_sheet(capCells(mRows));
     ws['!merges'] = merges;
@@ -364,11 +381,13 @@ function buildWorkbookFromModel(M) {
   /* --- Conflicts (combined spreadsheet only) --- */
   let wsC = null;
   if (combined) {
-    const insp = M.meta.inspectors || [];
+    // the office has its own column when one of its changes disagrees with a later export (1.20.0)
+    const byName = e => e.by.startsWith('Office (') ? 'Office' : e.by;
+    const insp = [...(M.meta.inspectors || []), ...((M.conflicts || []).some(c => c.entries.some(e => byName(e) === 'Office')) ? ['Office'] : [])];
     const cHead = ['Status', unitsB.length ? 'Unit / building' : 'Unit', hasItems ? 'Component / item' : 'Component', 'Code', 'Defect condition', ...insp.map(x => x + ' result'), 'Go to cell', 'Resolved result', 'Why / notes', 'Photos (all inspectors)', 'Key', 'Signature'];
     const cRows = [cHead];
     for (const c of M.conflicts || []) {
-      const by = new Map(c.entries.map(e => [e.by, e]));
+      const by = new Map(c.entries.map(e => [byName(e), e]));
       const mc = matrixCell.get(c.unit + '|' + c.defectId);
       const cn = splitCid(c.defectId).n;
       cRows.push([c.status, c.unit, c.component + (cn ? ' · ' + itemName(c.unit, c.component, cn) : ''), c.code || '', c.label,
@@ -376,6 +395,10 @@ function buildWorkbookFromModel(M) {
         mc ? { t: 's', v: mc.sheet + ' ' + mc.addr, l: { Target: `#'${mc.sheet}'!${mc.addr}`, Tooltip: 'Go to this cell' } } : '',
         c.resolved || '', c.note || '', c.photoNames || '', c.key, c.sig]);
     }
+    // photos the office moved or relinked, that a later export files somewhere else: put right in the viewer, not here
+    const nResults = cRows.length, folder = x => String(x || '').replace(/\/[^/]+$/, '').replace(/\//g, '\\');
+    for (const c of M.photoConflicts || []) cRows.push(['Photo', c.move.unit, c.move.comp || '', '', `Photo ${c.name}`, ...insp.map(() => ''), '', '',
+      `The office (${c.move.by}) filed this photo under ${folder(c.move.to)}. A later export from the field has it under ${folder(c.field.path)} (unit ${c.field.unit}). The office’s place is used. To settle it, move or confirm the photo again in the photo viewer.`, c.name, '', '']);
     capCells(cRows);
     wsC = XLSX.utils.aoa_to_sheet(cRows);
     const nI = insp.length, goCol = 5 + nI, resColIdx = goCol + 1;
@@ -384,8 +407,7 @@ function buildWorkbookFromModel(M) {
     styleRow(wsC, 0, cHead.length - 2, ST.head);
     for (let i = 1; i < cRows.length; i++) {
       const res = XLSX.utils.encode_cell({ r: i, c: resColIdx });
-      if (!wsC[res]) wsC[res] = { t: 's', v: '' };
-      wsC[res].s = ST.input;
+      if (i < nResults) { if (!wsC[res]) wsC[res] = { t: 's', v: '' }; wsC[res].s = ST.input; }
       const st = XLSX.utils.encode_cell({ r: i, c: 0 });
       wsC[st].s = cRows[i][0] === 'Resolved' ? ST.resolved : ST.conflict;
       const go = XLSX.utils.encode_cell({ r: i, c: goCol }); if (wsC[go] && wsC[go].l) wsC[go].s = ST.link;
@@ -399,8 +421,8 @@ function buildWorkbookFromModel(M) {
     // 1.9.1: a photo linked to a component's General notes & photos (not one particular defect)
     const gen = (ph.defectIds || []).filter(id => String(id).startsWith('_general::')).map(id => { const { base, n } = splitCid(id), c = String(base).split('::')[1]; return { id, label: 'General photo (' + c + (n ? ' · ' + itemName(ph.unit, c, n) : '') + ')', general: true }; });
     const ds = [...(ph.defectIds || []).filter(id => !String(id).startsWith('_general::')).map(id => { const d = defById.get(baseOf(id)), n = itemOf(id); return d ? { ...d, id, label: (n ? itemName(ph.unit, d.component, n) + ': ' : '') + d.label } : null; }).filter(Boolean), ...gen];
-    pRows.push([hyperlink(ph.name, ph.path), ph.kind === 'video' ? 'Video' : 'Photo', ph.origName || '', ph.unit, ph.component, ds.map(d => d.label).join('; ') || ph.dtLabel || '(not linked)',   // 1.19.0: destructive testing photos say what they show
-      ds.map(d => { if (d.general) return '–'; const o = getO(ph.unit, d.id); return o ? (o.conflict === 'Unresolved' ? 'conflict' : (o.value || '–')) : '–'; }).join('; '), new Date(ph.shotAt || ph.takenAt), ph.initials || '', ph.path.replace(/\/[^/]+$/, ''), ph.takenDuring && ph.takenDuring !== ph.component ? ph.takenDuring : '', ph.movedFrom || '',
+    pRows.push([hyperlink(ph.name, ph.path), ph.kind === 'video' ? 'Video' : 'Photo', ph.origName || '', ph.unit, ph.component, ds.map(d => d.label + ((ph.rejected || []).includes(d.id) ? ' (office review: doesn’t support it)' : '')).join('; ') || ph.dtLabel || '(not linked)',   // 1.19.0: destructive testing photos say what they show
+      ds.map(d => { if (d.general) return '–'; const o = getO(ph.unit, d.id); return o ? (o.conflict === 'Unresolved' ? 'conflict' : (o.value || '–')) : '–'; }).join('; '), new Date(ph.shotAt || ph.takenAt), ph.initials || '', ph.lost ? '(photo not found)' : (ph.away ? `${ph.away}/${ph.file}` : ph.path).replace(/\/[^/]+$/, ''), ph.takenDuring && ph.takenDuring !== ph.component ? ph.takenDuring : '', ph.movedFrom || '',
       // 1.13.0: where it was taken, and the device; "Added to app" only for ＋ Library photos taken earlier
       ph.geo ? +ph.geo.lat.toFixed(7) : '', ph.geo ? +ph.geo.lon.toFixed(7) : '', ph.geo && ph.geo.acc != null ? Math.round(ph.geo.acc) : '', ph.device || '', ph.shotAt ? new Date(ph.takenAt) : '']);
   }
@@ -425,13 +447,18 @@ function buildWorkbookFromModel(M) {
     ['Units', unitsU.length], ...(unitsB.length ? [['Buildings', unitsB.length]] : []), ['Roofs recorded', byB ? 'By building' : 'By unit'], ['Defect conditions', p.defects.length], ['Photos', M.photos.length], ['Unresolved conflicts', (M.conflicts || []).filter(c => c.status === 'Unresolved').length], [],
     ['Built from'], ...(M.meta.sources || []).map(s => [s.by, `${s.file} (exported ${new Date(s.at).toISOString().slice(0, 16).replace('T', ' ')})`]), [],
     ['How to read this workbook'],
-    ['Combined', 'Built by the Site Defects Combine page from each inspector’s newest spreadsheet. It is rebuilt from scratch on every run, so don’t edit results here: edit them in the app, or resolve conflicts on the Conflicts sheet.'],
+    ['Combined', 'Built by the Site Defects Combine page from each inspector’s newest spreadsheet and the office review. It is rebuilt from scratch on every run, so don’t edit results here: change them in the app or the photo viewer, or resolve conflicts on the Conflicts sheet.'],
+    ['SUMMARY', 'Every unit in visit order and the activities done there (1 = done), with the number of windows, who was there and totals.'],
+    ['DATA SET', 'Units with results down the side, conditions across the top by component. A defect shows its proof photo’s number: click it to open the photo, or a page with all of them when there are several (that page is in the Photo viewer folder). A 1 is a defect with no supporting photo. Point at a cell for who recorded what, each window or door, and notes. Measurements and other typed answers are on the other matrices.'],
+    ['COUNTS', 'The numbers to quote: units defective and observed for each condition, separately for scheduled and other units, and how many of the defective units have a photo the office confirmed, a photo not checked yet, or no photo.'],
+    ['Defects Without Photo', 'Every defect recorded with no supporting photo, including those whose photos the office review rejected, or whose photo is named in the project’s matrix but was never found.'],
+    ['Office review', 'Results changed in the office review count here and are marked: a blue outline in the DATA SET, the “Office review” column in Observations, and the Change Log. If a later export from the field disagrees with the office, it’s raised as a conflict.'],
     ['Conflicts', 'Where inspectors recorded different results for the same unit and condition, the result is left BLANK and the cell is highlighted. On the Conflicts sheet, type 1, 0, NA or NR in “Resolved result” and save; the next Combine run puts it in the Unit Matrix (green). If an inspector later changes one of the disputed results, the conflict is raised again.'],
     ['Unit Matrix', 'Same layout as the paper form: units down the side, conditions across the top. Click a 1 or 0 to open its first proof photo.'],
     ...(unitsB.length ? [['Building Matrix', 'The same for buildings: one row per building, with the building components (the roof). Building photos are in Photos / Buildings / Building / Component.']] : []),
     ...(hasItems ? [['Window / door matrices', 'Components with one form per item (each window, each door) have their own sheet with a row per item, e.g. "Window Matrix". On the Unit Matrix their columns show how many of the unit\'s items are defective; the % row there is the % of units with at least one. Item photos are in Photos / Unit / Component / Item.']] : []),
-    ['Answers', 'Measurements, ratings and choices appear as typed (numbers converted to decimal, in inches when feet were used). The Summary lists them under “Answers recorded”; they have no 1/0 counts.'],
-    ['Summary', 'Per condition: defective (1), observed (1 + 0), % defective, NA, NR, not yet recorded and unresolved conflicts. Formulas update if you edit Observations.'],
+    ['Answers', 'Measurements, ratings and choices appear as typed (numbers converted to decimal, in inches when feet were used). Totals by Condition lists them under “Answers recorded”; they have no 1/0 counts.'],
+    ['Totals by Condition', 'Per condition: defective (1), observed (1 + 0), % defective, NA, NR, not yet recorded and unresolved conflicts. Formulas update if you edit Observations.'],
     ['Observations', 'One row per unit and condition: final result, who recorded what, everyone’s notes, and links to every proof photo.'],
     ['Photo Log', 'Every photo from every inspector, where it was taken and which conditions it proves.'],
     ['Change Log', 'Every change any inspector made between their spreadsheet exports: results, notes and photo links added, changed or removed. Filter by Change to see only Changed / Removed.'],

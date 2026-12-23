@@ -6,7 +6,6 @@
    time left, can be paused and resumed (also after closing the tab or losing the connection), keeps the PC awake. */
 'use strict';
 const $ = s => document.querySelector(s);
-const RESULTS = ['1', '0', 'NA', 'NR'];
 
 /* ---------------- remembered folders, and how far unfinished combines got ---------------- */
 // "site-defects-combine": the chosen folders and a note about an unfinished combine (kept at version 1, so rolling
@@ -45,7 +44,6 @@ const mb = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : (n / 104
 const num = n => Math.round(n).toLocaleString('en-US');
 const dur = s => { s = Math.round(s); if (s < 60) return 'less than a minute'; const m = Math.round(s / 60); if (m < 60) return m + ' min'; const h = Math.floor(m / 60), r = m % 60; return h + ' hr' + (r ? ' ' + r + ' min' : ''); };
 const stamp = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
-const safeName = s => String(s).replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || 'Unnamed';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------------- pause / resume, lost connections, keeping the PC awake (1.15.0) ---------------- */
@@ -195,18 +193,6 @@ async function entryStream(file, en) {
   if (en.method === 0) return raw;
   if (en.method === 8) return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
   throw new Error('unsupported compression');
-}
-
-/* ---------------- folder helpers ---------------- */
-async function fileIfExists(dir, name) { try { return await (await dir.getFileHandle(name)).getFile(); } catch (_) { return null; } }
-async function sheetInfo(blobOrFile) {
-  try { const wb = XLSX.read(await blobOrFile.arrayBuffer(), { type: 'array' }); return { wb, data: readDataSheet(wb) }; } catch (_) { return { wb: null, data: null }; }
-}
-const isCombinedName = n => / Combined Defects( \(\d+\))?\.xlsx$/i.test(n);
-const isSheetName = n => /\.xlsx$/i.test(n) && !/^~\$/.test(n) && !isCombinedName(n) && /Defects/i.test(n);
-function initialsFromName(n) {
-  let m = n.match(/^.+ \d{4}-\d{2}-\d{2} ([A-Za-z0-9]+) Defects(?: \(\d+\))?\.xlsx$/i); if (m) return m[1].toUpperCase();
-  m = n.match(/_Defects_(?:([A-Za-z0-9]+)_)?\d{8}-\d{4,6}/i); return m ? (m[1] || '').toUpperCase() : '';
 }
 
 /* ---------------- step A: unpack ---------------- */
@@ -432,28 +418,26 @@ async function unpackAll(zipDir, dest, R, known, steps) {
   await flushDone();
 }
 
-/* ---------------- step B: newest spreadsheet per inspector ---------------- */
+/* ---------------- step B: newest spreadsheet per inspector ----------------
+   1.20.0: an older spreadsheet is only removed when the newer one carries on from it (see pickSheets in project-data.js). */
 async function newestSheets(projDir, R) {
-  const list = [];
-  for await (const [name, h] of projDir.entries()) {
-    if (h.kind !== 'file' || !isSheetName(name)) continue;
-    const f = await h.getFile(), info = await sheetInfo(f);
-    const d = info.data && info.data.type === 'site-defects-inspector' ? info.data : null;
-    list.push({ name, file: f, data: d, by: d ? d.inspector : initialsFromName(name), at: d ? d.exportedAt : f.lastModified });
+  const { keep, old, apart, renamed } = pickSheets(await listSheets(projDir));
+  const gone = new Map();
+  for (const s of old) {
+    try { await projDir.removeEntry(s.name); R.removedSheets++; gone.set(s.by, (gone.get(s.by) || 0) + 1); } catch (e) { R.sheetNotes.push(`Older spreadsheet not removed (is it open in Excel?): ${s.name}`); }
   }
-  const groups = new Map();
-  for (const s of list) { const k = (s.by || '?').toUpperCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
-  const keep = [];
-  for (const [by, g] of groups) {
-    g.sort((a, b) => b.at - a.at);
-    keep.push(g[0]);
-    for (const old of g.slice(1)) {
-      try { await projDir.removeEntry(old.name); R.removedSheets++; } catch (e) { R.sheetNotes.push(`Older spreadsheet not removed (is it open in Excel?): ${old.name}`); }
-    }
-    log(`  Spreadsheet (${by}): ${g[0].name}${g.length > 1 ? `   (${g.length - 1} older removed)` : ''}`);
-  }
+  for (const s of keep) log(`  Spreadsheet (${s.by || '?'}): ${s.name}${gone.get(s.by) && !apart.includes(s) ? `   (${gone.get(s.by)} older removed)` : ''}`);
+  for (const s of apart) log(`  ${s.name} isn’t an earlier version of ${s.by}’s newest spreadsheet: either the project was set up again on the phone, or two people use the initials ${s.by}. Both are used, so no results are lost. If two people share initials, change one of them in the app’s Settings.`, 'warn');
+  for (const { sheet, by } of renamed) log(`  ${sheet.name} isn’t used: ${by.name} holds everything in it (the initials were changed on that phone).`);
   return keep;
 }
+// projects whose photos didn't come from the app: their photos stay exactly where they are
+// (their folders can have any name: they're recognised by the spreadsheet the photo viewer made from the photo matrix)
+async function isMatrixProject(dir) {
+  try { for await (const [n, h] of dir.entries()) if (h.kind === 'file' && isSheetName(n)) { const d = (await sheetInfo(await h.getFile())).data; if (d && d.type === 'site-defects-inspector' && d.source === 'matrix') return true; } } catch (_) {}
+  return false;
+}
+const fromApp = s => !!s.data && s.data.source !== 'matrix';
 
 /* ---------------- step B2: the project's photos, looked at once (1.15.0) ----------------
    One pass through the Photos folder serves both the tidy-up below and the photo count (until 1.14.0 each walked the
@@ -506,11 +490,11 @@ async function otherFiles(projDir) {
   for (const [name] of others) { const f = await otherCopy(projDir, name); if (f && f.size) out.push({ rel: 'Unsorted/Renamed/' + name, name, size: f.size }); }
   return out;
 }
-async function tidyPhotos(projDir, sheets, files, R, fixes) {
+async function tidyPhotos(projDir, sheets, files, R, fixes, office) {
   others.clear();
   const latest = new Map();   // photo name -> { path, size, at }
   const note = (name, path, size, at) => { if (!name || !/^Photos\//.test(path || '')) return; const o = latest.get(name); if (!o || at > o.at) latest.set(name, { path, size: +size || 0, at: +at || 0 }); };
-  for (const s of sheets) if (s.data) for (const ph of s.data.photos || []) note(ph.name, ph.path, ph.size, s.data.exportedAt);
+  for (const s of sheets) if (fromApp(s)) for (const ph of s.data.photos || []) note(ph.name, ph.path, ph.size, s.data.exportedAt);
   let idxDir = null; try { idxDir = await projDir.getDirectoryHandle('Photo index'); } catch (_) {}
   if (idxDir) for await (const [name, h] of idxDir.entries()) {
     if (h.kind !== 'file' || !/\.json$/i.test(name)) continue;
@@ -520,11 +504,12 @@ async function tidyPhotos(projDir, sheets, files, R, fixes) {
     } } catch (_) {}
   }
   for (const [name, fx] of fixes || []) { const L = latest.get(name); if (L && L.path === fx.from) L.path = fx.to; }
+  for (const [name, L] of latest) { const m = activeMove(office, name); if (m && m.to) L.path = m.to; }   // where the office filed it (1.20.0)
   const removed = new Set();
   // 1.17.0: "other photos" (not for any unit) are only in Unsorted\Renamed. One that was moved there from a unit after
   // being exported leaves its old sorted copy behind: that copy goes, once the Unsorted copy is here with the same size.
   for (const c of files) {
-    const o = others.get(c.name); if (!o || c.size !== o.size) continue;
+    const o = others.get(c.name); if (!o || c.size !== o.size || activeMove(office, c.name)) continue;
     const L = latest.get(c.name); if (L && L.at > o.at) continue;   // moved back to a unit since
     const u = await otherCopy(projDir, c.name); if (!u || u.size !== o.size) continue;
     try { await withConn(() => c.dir.removeEntry(c.name), c.rel); removed.add(c); log(`  Tidied: ${c.rel} (now one of the other photos, in Unsorted\\Renamed)`); }
@@ -555,7 +540,7 @@ async function photoCheck(projDir, sheets, files) {
   const here = new Set(files.map(f => f.name));
   try { const u = await (await projDir.getDirectoryHandle('Unsorted')).getDirectoryHandle('Renamed'); await withConn(async () => { for await (const [n, h] of u.entries()) if (h.kind === 'file') here.add(n); }, 'Unsorted\\Renamed'); } catch (_) {}
   const want = new Set();
-  for (const s of sheets) if (s.data) for (const p of s.data.photos || []) want.add(p.name);
+  for (const s of sheets) if (fromApp(s)) for (const p of s.data.photos || []) want.add(p.name);
   for (const n of others.keys()) want.add(n);   // other photos, from the photo indexes
   const re = /^(.+?) (\d{4})-(\d{2})-(\d{2}) ([A-Za-z0-9]+) (\d{4,})\.\w+$/;
   const groups = new Map();
@@ -586,13 +571,8 @@ async function photoCheck(projDir, sheets, files) {
    The review log (Review\<initials>.json) is the master record of ratings, categories and comments. Any sorted photo
    whose XMP block doesn't match it yet (a phone sent a new copy, for example a turned photo, or the Photo Review page
    was closed before it finished) is brought up to date here. Unsorted photos are never touched. */
-async function reviewMeta(projDir, root, files, known, R) {
+async function reviewMeta(projDir, root, files, known, R, events) {
   let rd = null; try { rd = await projDir.getDirectoryHandle('Review'); } catch (_) { return; }
-  const events = [];
-  for await (const [n, h] of rd.entries()) {
-    if (h.kind !== 'file' || !/\.json$/i.test(n) || n === 'roles.json') continue;
-    try { const j = JSON.parse(await (await h.getFile()).text()); if (j && j.type === 'site-defects-review') events.push(...(j.events || [])); } catch (_) {}
-  }
   if (!events.length) return;
   const st = PhotoMeta.stateFrom(events), L = await ledgerFor(root), byName = new Map(files.map(f => [f.name, f]));
   const names = new Set([...st.rate.keys(), ...st.cats.keys(), ...st.cmts.keys()]);
@@ -623,17 +603,9 @@ async function reviewMeta(projDir, root, files, known, R) {
    Safe like the rest: the photo is copied, its size checked, and only then is the old copy removed; nothing that
    isn't the same photo is ever replaced. It's done on every run (it only touches the photos that need it), so
    spreadsheets from phones still on 1.17.0 are corrected too. */
-const GENERAL_ID = '_general';
-function folderNameC(x) {
-  let n = safeName(x).replace(/[\u0000-\u001f\u007f]/g, '');
-  if (n.length > 40) n = n.slice(0, 40);
-  n = n.replace(/[. ]+$/, '');
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(n)) n = '_' + n;
-  return n || 'Unnamed';
-}
-async function fixFiling(projDir, root, sheets, files, known, R) {
+async function fixFiling(projDir, root, sheets, files, known, R, office) {
   const fixes = new Map();   // photo name -> { from, to }
-  const usable = sheets.filter(s => s.data);
+  const usable = sheets.filter(fromApp);
   if (!usable.length) return fixes;
   // conditions -> component, from every spreadsheet (conditions added on site are in their inspector's sheet)
   const compOfDefect = new Map();
@@ -652,7 +624,7 @@ async function fixFiling(projDir, root, sheets, files, known, R) {
     try { const d = JSON.parse(await (await h.getFile()).text()); if (d && d.type === 'site-defects-photo-index') for (const ph of d.photos || []) { const o = idxPath.get(ph.name); if (!o || +d.exportedAt > o.at) idxPath.set(ph.name, { path: ph.path, at: +d.exportedAt || 0 }); } } catch (_) {}
   }
   for (const [name, { ph, at, inst }] of rec) {
-    if (!ph.path || !/^Photos\//.test(ph.path) || !(ph.defectIds || []).length) continue;
+    if (!ph.path || !/^Photos\//.test(ph.path) || !(ph.defectIds || []).length || activeMove(office, name)) continue;
     const ix = idxPath.get(name); if (ix && ix.at > at && ix.path !== ph.path) continue;
     const seg = ph.path.split('/'), ci = seg[1] === 'Buildings' ? 3 : 2;
     if (seg.length < ci + 2) continue;
@@ -699,94 +671,51 @@ async function fixFiling(projDir, root, sheets, files, known, R) {
   return fixes;
 }
 
-/* ---------------- step C: the combined spreadsheet ---------------- */
-async function previousResolutions(projDir, combinedName) {
-  const map = new Map();
-  const f = await fileIfExists(projDir, combinedName); if (!f) return map;
-  const { wb } = await sheetInfo(f); if (!wb || !wb.Sheets.Conflicts) return map;
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets.Conflicts, { header: 1, raw: true, defval: '' });
-  const h = rows[0] || [], ri = h.indexOf('Resolved result'), ki = h.indexOf('Key'), si = h.indexOf('Signature');
-  if (ri < 0 || ki < 0) return map;
-  for (const r of rows.slice(1)) {
-    const key = String(r[ki] || ''); if (!key) continue;
-    let res = String(r[ri] ?? '').trim().toUpperCase();
-    if (res === '1.0') res = '1'; if (res === '0.0') res = '0';
-    map.set(key, { res: RESULTS.includes(res) ? res : '', raw: String(r[ri] ?? '').trim(), sig: String(r[si] || '') });
+/* ---------------- step B6: photos moved in the office review (1.20.0) ----------------
+   The photo viewer moves a photo's file itself. This finishes any it couldn't (connection lost, or the photo hadn't been
+   combined yet), and puts a photo back when its move was undone. Copied, checked, and only then is the old one removed. */
+async function officeMoves(projDir, root, sheets, files, known, R, office) {
+  if (!office.move.size) return;
+  const field = new Map();
+  for (const s of [...sheets].filter(fromApp).sort((a, b) => a.at - b.at)) for (const ph of s.data.photos || []) field.set(ph.name, ph.path);
+  const byName = new Map(); for (const f of files) { if (!byName.has(f.name)) byName.set(f.name, []); byName.get(f.name).push(f); }
+  const show = p => p.replace(/\/[^/]+$/, '').replace(/\//g, '\\'), inPhotos = p => /^Photos\//.test(p || '') && !p.split('/').some(x => !x || x === '.' || x === '..');
+  let n = 0;
+  for (const [name, m] of office.move) {
+    if (!field.has(name)) continue;
+    const to = m.undo ? field.get(name) : m.to, have = byName.get(name) || [];
+    if (!inPhotos(to) || to.split('/').pop() !== name || /^Photos\/DT\//.test(to)) { if (!m.undo && to) R.sortNotes.push(`${name}: the office review files it under “${to}”, which isn’t a place in the Photos folder. It was left where it was.`); if (!m.undo) m.to = null; continue; }
+    if (have.some(f => f.rel === to && f.size)) continue;                 // already there (old copies are tidied next)
+    const src = have.find(f => f.size && m.was && f.rel === m.was.path) || have.find(f => f.size && f.rel === field.get(name)) || have.find(f => f.size);
+    if (!src || /^Photos\/DT\//.test(src.rel)) continue;                  // not in the folder yet: a later run moves it
+    try {
+      const parts = to.split('/'); let dir = projDir; for (const x of parts.slice(0, -1)) dir = await withConn(() => dir.getDirectoryHandle(x, { create: true }), 'folder ' + show(to));
+      const blob = await withConn(async () => (await (await src.dir.getFileHandle(name)).getFile()), src.rel);
+      await withConn(() => writeBlob(dir, name, blob), to);
+      await withConn(() => src.dir.removeEntry(name), src.rel);
+      log(`    ${name}: ${show(src.rel)} → ${show(to)}`);
+      files[files.indexOf(src)] = { dir, rel: to, name, size: blob.size, osize: src.osize }; known.set(root + '/' + to, blob.size); n++;
+    } catch (e) { R.sortNotes.push(`${name} couldn't be moved to ${show(to)} (${e.message}). It's left where it was; click Combine again to retry.`); if (!m.undo) m.to = src.rel; }
   }
-  return map;
-}
-function buildCombinedModel(sheets, resolutions, now) {
-  const srcs = [...sheets].sort((a, b) => b.data.exportedAt - a.data.exportedAt);   // newest first: its lists are the base
-  const base = srcs[0].data.project;
-  const units = base.units.map(u => ({ ...u })), unitSet = new Set(units.map(u => u.label));
-  const defects = base.defects.map(d => ({ ...d })), defMap = new Map(defects.map(d => [d.id, d]));
-  const components = [...base.components];
-  const bldgComps = [...(base.bldgComps || [])];                     // 1.9.0: components recorded at buildings
-  const multiComps = [...(base.multiComps || [])];                   // 1.10.0: one form per item (windows, doors)
-  // items (Window 1, 2…) at each unit: matched across inspectors by unit and number; the newest export's names win
-  const inst = {};
-  for (const s of [...srcs].reverse()) for (const [k, list] of Object.entries(s.data.project.inst || {})) {
-    const m = new Map((inst[k] || []).map(x => [x.n, x])); for (const it of list) m.set(it.n, { n: it.n, label: it.label }); inst[k] = [...m.values()].sort((a, b) => a.n - b.n);
-  }
-  for (const s of srcs.slice(1)) {
-    for (const c of s.data.project.bldgComps || []) if (!bldgComps.includes(c)) bldgComps.push(c);
-    for (const c of s.data.project.multiComps || []) if (!multiComps.includes(c)) multiComps.push(c);
-    for (const u of s.data.project.units) if (!unitSet.has(u.label)) { units.push({ ...u }); unitSet.add(u.label); }
-    for (const d of s.data.project.defects) if (!defMap.has(d.id)) { const c = { ...d }; defects.push(c); defMap.set(d.id, c); }
-    for (const c of s.data.project.components) if (!components.includes(c)) components.push(c);
-  }
-  // every inspector's entries per unit + condition
-  const per = new Map();
-  for (const s of srcs) for (const o of s.data.obs) {
-    if (!(o.value || (o.notes && o.notes.trim()) || (o.photos || []).length)) continue;
-    const k = o.unit + '|' + o.defectId;
-    if (!per.has(k)) per.set(k, { unit: o.unit, defectId: o.defectId, component: o.component, general: o.general, entries: [] });
-    per.get(k).entries.push({ by: s.data.inspector, v: o.value || '', n: o.notes || '', photos: o.photos || [], at: o.updatedAt || s.data.exportedAt });
-  }
-  const obs = [], conflicts = [];
-  for (const [k, x] of per) {
-    const e = x.entries.sort((a, b) => a.by.localeCompare(b.by));
-    const withV = e.filter(z => z.v), vals = [...new Set(withV.map(z => z.v))];
-    const seen = new Set(), photos = [];
-    for (const z of e) for (const ph of z.photos) if (!seen.has(ph.path)) { seen.add(ph.path); photos.push(ph); }
-    const notes = e.filter(z => z.n && z.n.trim()).map(z => e.length > 1 || srcs.length > 1 ? `${z.by}: ${z.n.trim()}` : z.n.trim()).join('\n');
-    const latest = [...e].sort((a, b) => b.at - a.at)[0];
-    let value = vals[0] || '', conflict = null;
-    const d = defMap.get(splitCid(x.defectId).base);
-    if (vals.length > 1) {
-      const sig = withV.map(z => z.by + '=' + z.v).join(';');
-      const prev = resolutions.get(k);
-      let note = '';
-      // 1.10.0: a typed answer (number, text, choice) is resolved by typing the right answer; numbers in any format
-      const ty = d && d.answer && d.answer !== 'result' ? d.answer : null;
-      let pres = prev ? prev.res : '';
-      if (prev && ty && prev.raw) { const up = prev.raw.toUpperCase(); pres = up === 'NA' || up === 'NR' ? up : ty === 'number' ? (parseMeasure(prev.raw) != null ? String(parseMeasure(prev.raw)) : '') : prev.raw; }
-      if (prev && pres && prev.sig === sig) { value = pres; conflict = 'Resolved'; }
-      else {
-        value = ''; conflict = 'Unresolved';
-        if (prev && pres && prev.sig !== sig) note = `Was resolved as ${pres}, but the inspectors’ results have changed since. Check again.`;
-        else if (prev && prev.raw && !pres) note = ty === 'number' ? `“${prev.raw}” isn’t a number.` : `“${prev.raw}” isn’t a valid result: use 1, 0, NA or NR.`;
-      }
-      conflicts.push({ status: conflict, key: k, sig, unit: x.unit, defectId: x.defectId, component: d ? d.component : x.component, code: d ? d.code : '', label: d ? d.label : x.defectId,
-        entries: withV, resolved: conflict === 'Resolved' ? value : '', note: [note, ...e.filter(z => z.n && z.n.trim()).map(z => `${z.by}: ${z.n.trim()}`)].filter(Boolean).join('\n'),
-        photoNames: photos.map(p => p.name).join(', ') });
-    }
-    obs.push({ unit: x.unit, defectId: x.defectId, component: x.component, general: x.general, value, notes, photos, conflict,
-      recordedBy: withV.map(z => `${z.by}: ${z.v}`).join('; '), inspector: latest.by, updatedAt: latest.at });
-  }
-  const uIdx = new Map(units.map((u, i) => [u.label, i])), dIdx = new Map(defects.map((d, i) => [d.id, i]));
-  conflicts.sort((a, b) => (a.status === b.status ? 0 : a.status === 'Unresolved' ? -1 : 1) || (uIdx.get(a.unit) ?? 1e9) - (uIdx.get(b.unit) ?? 1e9) || (dIdx.get(splitCid(a.defectId).base) ?? 1e9) - (dIdx.get(splitCid(b.defectId).base) ?? 1e9) || (splitCid(a.defectId).n || 0) - (splitCid(b.defectId).n || 0));
-  const phSeen = new Set(), photos = [];
-  for (const s of srcs) for (const ph of s.data.photos) if (!phSeen.has(ph.path)) { phSeen.add(ph.path); photos.push(ph); }
-  const changeLog = srcs.flatMap(s => s.data.log || []);
-  const inspectors = [...new Set(srcs.map(s => s.data.inspector))].sort();
-  return {
-    project: { number: base.number, name: base.name, units, components, defects, roofBy: base.roofBy || 'unit', bldgComps, multiComps, inst },
-    obs, photos, changeLog, conflicts,
-    meta: { combined: true, exportedAt: now, inspectors, sources: srcs.map(s => ({ by: s.data.inspector, file: s.name, at: s.data.exportedAt })) },
-  };
+  files.sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
+  if (n) log(`  Office review: ${n} photo${n > 1 ? 's' : ''} moved to where the office filed ${n > 1 ? 'them' : 'it'} (listed above).`, 'ok');
 }
 
+/* ---------------- step C: the combined spreadsheet ---------------- */
+// The pages that show all the photos of a defect with several. Only pages that changed are written, and only pages made
+// here before (listed in _pages.json) are removed.
+async function writePages(projDir, pages) {
+  if (!pages.size && !await projDir.getDirectoryHandle(PV_DIR).catch(() => null)) return;
+  const dir = await withConn(() => projDir.getDirectoryHandle(PV_DIR, { create: true }), PV_DIR);
+  let before = {}; try { before = JSON.parse(await (await fileIfExists(dir, '_pages.json')).text()).pages || {}; } catch (_) {}
+  const here = new Set(); await withConn(async () => { here.clear(); for await (const n of dir.keys()) here.add(n); }, PV_DIR);
+  const want = new Map([...pages].map(([f, make]) => [f, make()])); if (want.size) want.set('viewer.css', VIEWER_CSS).set('viewer.js', VIEWER_JS);
+  const now = {}, lim = limiter(8), jobs = [];
+  for (const [f, text] of want) { now[f] = hash32(text) + text.length; if (now[f] !== before[f] || !here.has(f)) jobs.push(lim(() => withConn(() => writeBlob(dir, f, new Blob([text])), PV_DIR + '/' + f))); }
+  for (const f of Object.keys(before)) if (!want.has(f) && here.has(f)) jobs.push(lim(() => withConn(() => dir.removeEntry(f), PV_DIR + '/' + f).catch(() => {})));
+  await Promise.all(jobs);
+  if (jobs.length) await withConn(() => writeBlob(dir, '_pages.json', new Blob([JSON.stringify({ pages: now })])), PV_DIR);
+}
 
 /* ---------------- run ---------------- */
 async function run() {
@@ -806,7 +735,7 @@ async function run() {
       await unpackAll(H.zip, H.dest, R, known, steps);
     }
     // projects to (re)build: the ones just unpacked, or every project folder at the destination
-    if (!R.roots.size) await withConn(async () => { for await (const [name, h] of H.dest.entries()) if (h.kind === 'directory' && / Inspection$/.test(name)) R.roots.add(name); }, 'the project folder');
+    if (!R.roots.size) await withConn(async () => { for await (const [name, h] of H.dest.entries()) if (h.kind === 'directory' && (/ Inspection$/.test(name) || await isMatrixProject(h))) R.roots.add(name); }, 'the project folder');
     if (H.dest.name && / Inspection$/.test(H.dest.name) && !R.roots.size) log('Tip: choose the folder that CONTAINS the “… Inspection” folder, not the Inspection folder itself.', 'warn');
     if (!R.roots.size) { log('No project folders (“… Inspection”) found there.', 'warn'); finishedOk = true; return; }
     for (const root of R.roots) {
@@ -816,27 +745,34 @@ async function run() {
       const sheets = await withConn(() => newestSheets(projDir, R), 'the spreadsheets');
       P.total = ((await hget('count:' + root).catch(() => 0)) || 0) + R.added;   // about how many photos the folder holds (counted last run)
       const files = await scanPhotos(projDir, root, known);
-      const fixes = await fixFiling(projDir, root, sheets, files, known, R);
-      const removed = await tidyPhotos(projDir, sheets, files, R, fixes);
+      const events = await withConn(() => readReviewEvents(projDir), 'the Review folder'), office = officeState(events);
+      const fixes = await fixFiling(projDir, root, sheets, files, known, R, office);
+      await officeMoves(projDir, root, sheets, files, known, R, office);
+      const removed = await tidyPhotos(projDir, sheets, files, R, fixes, office);
       if (removed.size) log(`  Removed ${removed.size} old cop${removed.size === 1 ? 'y' : 'ies'} of photos that changed folder, so each photo is in one folder.`);
-      await reviewMeta(projDir, root, files.filter(f => !removed.has(f)), known, R);
+      await reviewMeta(projDir, root, files.filter(f => !removed.has(f)), known, R, events);
       phase({ step: `Step ${steps} of ${steps}: building the combined spreadsheet`, label: root + ' (usually a minute or two)', kind: 'files' });
       await sleep(50);   // let the page show the step before the work starts
       const usable = sheets.filter(s => s.data);
       for (const s of sheets.filter(s => !s.data)) log(`  ${s.name} was made before app version 1.8.0, so it can’t be combined. Export again from that inspector’s app (version 1.8.0 or later).`, 'warn');
+      const away = usable.find(s => s.data.photoDir); if (away) log(`  This project’s photos are in another folder, “${away.data.photoDir}”, so the spreadsheet shows their names without links.`);
       if (usable.length) {
         const number = safeName(usable.sort((a, b) => b.at - a.at)[0].data.project.number);
         const combinedName = `${number} Combined Defects.xlsx`;
         const res = await previousResolutions(projDir, combinedName);
         const now = Date.now();
-        const model = buildCombinedModel(usable, res, now);
-        const wb = buildWorkbookFromModel(model);
-        const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array', compression: true });
+        const model = buildCombinedModel(usable, res, now, office);
+        const { wb, fin, pages, noPhoto } = buildCombinedWorkbook(model);
+        const out = await finishWorkbook(wb, fin);
+        await writePages(projDir, pages);
         try {
-          await withConn(() => writeBlob(projDir, combinedName, new Blob([out])), combinedName);
+          await withConn(() => writeBlob(projDir, combinedName, out), combinedName);
           const un = model.conflicts.filter(c => c.status === 'Unresolved').length, rs = model.conflicts.length - un;
           log(`  Combined spreadsheet: ${combinedName}  (${model.meta.inspectors.join(', ')})`, 'ok');
           log(`  Conflicts: ${un} unresolved${rs ? `, ${rs} resolved` : ''}${un ? '  → see the Conflicts sheet' : ''}`, un ? 'warn' : 'ok');
+          if (model.photoConflicts.length) log(`  ${model.photoConflicts.length} photo(s) the office moved are filed somewhere else by a later export  → see “Photo” on the Conflicts sheet`, 'warn');
+          log(noPhoto ? `  Defects with no supporting photo: ${noPhoto}  → see the Defects Without Photo sheet` : '  Every defect recorded has a supporting photo.', noPhoto ? 'warn' : 'ok');
+          if (office.any) { const n = model.obs.filter(o => o.office && o.office.applied && o.office.from !== o.office.to).length, q = model.obs.filter(o => o.office && o.office.question).length; log(`  Office review: ${n} result${n === 1 ? '' : 's'} changed${q ? `, ${q} open question${q === 1 ? '' : 's'}` : ''}`); }
           const ch = model.changeLog.filter(e => e.change !== 'Added').length;
           log(`  Change log: ${model.changeLog.length} entries (${ch} changed or removed)`);
         } catch (e) {
@@ -859,6 +795,9 @@ async function run() {
     if (R0.photoGaps) log(`${R0.photoGaps} inspector-day(s) have photos not in the project folder yet: see “Photo check” above.`, 'warn');
     if (R.sorted.length) log(`${R.sorted.length} photo(s) filed under the wrong component were moved into the folder of the component they prove (see above).`, 'ok');
     if (R.sortNotes.length) { log('Sort check:', 'warn'); R.sortNotes.forEach(c => log('  ' + c, 'warn')); }
+    // phones give different photos the same original name (IMG_0001 …), so that's expected there: one line, not hundreds
+    const orig = R.conflicts.filter(c => /\/Unsorted\/Original names\//.test(c)).length;
+    if (orig) { R.conflicts = R.conflicts.filter(c => !/\/Unsorted\/Original names\//.test(c)); log(`${orig} photo(s) in Unsorted\\Original names had the same original name as a different photo; all were kept, with (2), (3)… added.`); }
     if (R.conflicts.length) { log(`${R.conflicts.length} file(s) had the same name as a different file already there. Both were kept:`, 'warn'); R.conflicts.forEach(c => log('  ' + c, 'warn')); }
     if (R.sheetNotes.length) { log('Spreadsheets (photos are not affected):', 'warn'); R.sheetNotes.forEach(c => log('  ' + c, 'warn')); }
     if (R.failed.length) { log(`${R.failed.length} file(s) could not be unpacked (put their ZIPs in the ZIP folder and click Combine again):`, 'err'); R.failed.forEach(c => log('  ' + c, 'err')); }

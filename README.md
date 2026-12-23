@@ -133,9 +133,11 @@ Each run:
 - Unpacks the ZIPs into one `Photos\Unit\Component` tree (plus `Unsorted`, if exported). Files already there are skipped; photos are never overwritten (if two different photos have the same name, both are kept). The page remembers which files from each ZIP are already in the project folder, so ZIPs combined before are skipped quickly; if the project folder is new, or a file has gone since, it's copied again.
 - Keeps one copy of each photo (from 1.9.2). If a photo changed folder after it was exported (for example, exported loose in the unit folder, then linked to a Stucco condition and exported again), the older copy is removed. The newest record decides where each photo belongs: each export ZIP includes a small file in the project's `Photo index` folder listing where it put each photo, and each inspector's newest spreadsheet says the same. A copy is only removed if it has the same name and size as the copy in the right place.
 - **Turned photos** (from 1.16.0): a photo turned in the app comes with the same name but a slightly different size. The copy changed last is kept: an older copy already in the project folder is replaced, and an older copy arriving in a ZIP combined later is skipped. Nothing else is ever overwritten.
-- Keeps the newest spreadsheet for each inspector beside the Photos folder and removes their older ones (they're still inside the original ZIPs). Spreadsheet-only exports (`.xlsx`) are filed the same way, even if they were renamed.
+- Keeps the newest spreadsheet for each inspector beside the Photos folder and removes their older ones (they're still inside the original ZIPs). From 1.20.0 an older one is only removed if the newer one carries on from it: if the project was set up again on the phone, or two people share initials, both are kept and used, and the page says so. Spreadsheet-only exports (`.xlsx`) are filed the same way, even if they were renamed.
 - Rebuilds `<Project#> Combined Defects.xlsx` from scratch from each inspector's newest spreadsheet.
 - Counts the photos in the project folder, and checks each inspector's photos by day against their spreadsheets (**Photo check**).
+
+A project that didn't use the app, set up in the photo viewer from its photo matrix (from 1.20.0), can be in a folder with any name. Combine it with no ZIP folder chosen; its photos stay where they are. If they're in a separate photo folder, the combined spreadsheet shows their names without links, and the Report page asks for that folder (it's only read).
 
 Run it whenever ZIPs arrive, as often as you like: you don't need everyone's ZIPs first. Spreadsheets exported before app version 1.8.0 can't be combined (they lack the data the page reads); export again from 1.8.0.
 
@@ -143,11 +145,29 @@ Run it whenever ZIPs arrive, as often as you like: you don't need everyone's ZIP
 
 ## The combined project spreadsheet
 
-- **Same sheets as an inspector's spreadsheet** (Unit Matrix, Summary, Observations, Photo Log, Change Log, About), built from every inspector's newest results, with photos from everyone linked to each condition. Observations shows who recorded what (`JJM: 1; ABC: 0`) and everyone's notes, prefixed with their initials.
-- **Conflicts:** where inspectors recorded different results for the same unit and condition, the result is left **blank** and the cell is **highlighted** (yellow with a red border) in the Unit Matrix and Observations. The Summary has an **Unresolved conflicts** column, so totals never count a disputed result.
+- **Front sheets** (from 1.20.0):
+  - **SUMMARY:** every unit in visit order and the visual inspections done there (1 = done), the number of windows, who was there, and totals.
+  - **DATA SET:** units down the side, conditions across the top grouped by component. A defect shows its photo number: click it to open the photo, or a page with all of them when there are several (made in the project's `Photo viewer` folder). A **1** is a defect with no supporting photo. Point at a cell to see who recorded what, each window or door, and notes. Headings stay in view while scrolling. Measurements and other typed answers are on the Unit, Window and door matrices.
+  - **COUNTS:** the numbers a report quotes: units defective and observed for each condition, for scheduled and other units separately, and how many of the defective units have a photo the office confirmed, a photo nobody has checked yet, or no supporting photo.
+  - **Defects Without Photo:** every defect recorded with no supporting photo, and why. A photo that a project's matrix names but that was never found doesn't count as support.
+  - The old **Summary** sheet is now called **Totals by Condition**.
+- **The office review** (from 1.20.0): results changed, photos moved and photos rejected in the photo viewer count in the combined spreadsheet, and are marked (blue outline in the DATA SET, **Office review** column in Observations, Change Log). If a later export from the field disagrees with an office change, it becomes a conflict. Combine also finishes any photo move the viewer couldn't.
+- **The sheets of an inspector's spreadsheet** (Unit Matrix, Totals by Condition, Observations, Photo Log, Change Log, About), built from every inspector's newest results, with photos from everyone linked to each condition. Observations shows who recorded what (`JJM: 1; ABC: 0`) and everyone's notes, prefixed with their initials.
+- **Conflicts:** where inspectors recorded different results for the same unit and condition, the result is left **blank** and the cell is **highlighted** (yellow with a red border) in the Unit Matrix and Observations. Totals by Condition has an **Unresolved conflicts** column, so totals never count a disputed result.
 - **Conflicts sheet:** one row per conflict: each inspector's result and time, everyone's notes, the photos, a **Go to cell** link to the highlighted cell, and a **Resolved result** column. To resolve, type **1, 0, NA or NR** in Resolved result, save, and run Combine again (no ZIPs needed): the result goes into the Unit Matrix, highlighted green. Resolutions are kept on every later run. If an inspector later changes one of the disputed results, the conflict is raised again, with a note.
-- **Don't edit results directly in the combined spreadsheet**: it's rebuilt on every run. Change results in the app, or resolve conflicts on the Conflicts sheet.
+- **Don't edit results directly in the combined spreadsheet**: it's rebuilt on every run. Change results in the app or the photo viewer, or resolve conflicts on the Conflicts sheet.
 - **Change Log:** every inspector's change log merged, newest first. Changed and Removed entries are highlighted. Filter on **Change** to see only those.
+
+## The report: Word draft and photo matrix (from 1.20.0)
+
+**https://jmoberlychan.github.io/site-forms/report.html**, opened in Edge or Chrome on the PC, makes the starting point for the report from a combined project. Like Combine, it works entirely on the PC and uploads nothing. Run Combine first, then choose the project folder itself (`######.00 Inspection`).
+
+- **Photos:** body and album photos and their captions are picked in the photo viewer. Where nothing is picked, the page can suggest photos, up to about 200 in all (or another number): confirmed photos first, then scheduled units.
+- **Still open** lists what to settle first, on screen only: conflicts, defects with no supporting photo, photos nobody has checked, questions and corrections.
+- **Create the Word draft** saves `<Project#> Report Draft <date>.docx`: a section for each condition with its figures, locations, and "exists at N of M (P%)" for scheduled and other units, then the photo album, one photo a page. The counts are the ones on the COUNTS sheet. Text to write is highlighted in yellow. After adding or removing photos in Word, press **Ctrl+A** then **F9** to renumber everything.
+- **Create the photo matrix** saves `<Project#> Photo Matrix <date>.xlsx` for the appendix: every supporting photo by its full number, on 11x17 pages.
+- Scheduled units are only called "randomly selected" if you choose that on the page. Conditions marked not worth pursuing in the photo viewer are left out of both files, and listed on the page.
+- Both are saved as new files: nothing already in the folder is changed or replaced.
 
 ## Change log in each inspector's spreadsheet
 
@@ -285,6 +305,6 @@ To go back to a version, upload **all the files** from that version's folder to 
 
 ## Updating the app
 
-When the app code changes, upload **all** the changed files together, at the top level of the repository (not inside a folder). Each version has a matching number in four places (from 1.19.0 the app also loads `dt.js`, the destructive testing part): `APP_VERSION` in `app.js`, `VERSION` in `sw.js`, and `app-version` in `index.html` and `combine.html`.
+When the app code changes, upload **all** the changed files together, at the top level of the repository (not inside a folder). Each version has a matching number in five places (from 1.19.0 the app also loads `dt.js`, the destructive testing part): `APP_VERSION` in `app.js`, `VERSION` in `sw.js`, and `app-version` in `index.html`, `combine.html` and `report.html`. From 1.20.0 the Combine page also needs `project-data.js` and `summary-sheets.js`, and the Report page those two plus `docx.js` and `report.js`.
 
 From version 1.3.2 on, a phone with a connection picks up a new version automatically. From 1.7.0, the app only reloads by itself in the first few seconds after opening. If an update arrives later, while you're working, a blue **Update ready — tap to restart** bar appears instead, so a camera, a note or an export is never interrupted. If the files on GitHub don't match each other (for example, one was missed in an upload), **Menu** shows a warning next to the version number. Phones pick up the update the next time the app is opened with a connection.
