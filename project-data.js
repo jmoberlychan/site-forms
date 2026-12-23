@@ -161,7 +161,7 @@ function buildCombinedModel(sheets, resolutions, now, office) {
 
   // the photos: the newest record of each, then the office's moves (1.20.0)
   const photoBy = new Map();
-  for (const s of srcs) for (const ph of s.data.photos) if (!photoBy.has(ph.name)) photoBy.set(ph.name, { ...ph });
+  for (const s of srcs) for (const ph of s.data.photos) if (!photoBy.has(ph.name)) photoBy.set(ph.name, s.data.photoDir ? { ...ph, away: s.data.photoDir } : { ...ph });
   const photoConflicts = [], officeLog = [], sorted = a => [...(a || [])].sort().join(' ');
   const movedAway = new Map();   // photo name -> the move that applies
   for (const [name, m] of office.move) {
@@ -173,13 +173,16 @@ function buildCombinedModel(sheets, resolutions, now, office) {
     Object.assign(ph, { unit: m.unit, defectIds: [...(m.ids || [])], path: m.to || ph.path, component: m.comp || compOfId((m.ids || [])[0] || '') || '', office: true });
     if (field.unit !== m.unit) ph.movedFrom = field.unit;
   }
+  // a project set up from a matrix can keep its photos in another folder (photoDir), which a spreadsheet here can't link to:
+  // their place in that folder is kept as file, and with no path nothing is linked
+  for (const ph of photoBy.values()) if (ph.away) { ph.file = ph.path; ph.path = ''; }
   const refOf = name => { const p = photoBy.get(name); return p ? { name: p.name, path: p.path } : null; };
 
   // every inspector's entries per unit + condition
   const per = new Map();
   const slot = (unit, defectId, component, general) => { const k = unit + '|' + defectId; if (!per.has(k)) per.set(k, { unit, defectId, component, general, entries: [] }); return per.get(k); };
   for (const s of srcs) for (const o of s.data.obs) {
-    const photos = (o.photos || []).filter(ph => !movedAway.has(ph.name)).map(ph => refOf(ph.name) || ph);
+    const photos = (o.photos || []).filter(ph => !movedAway.has(ph.name)).map(ph => refOf(ph.name) || (s.data.photoDir ? { ...ph, path: '' } : ph));
     if (!(o.value || (o.notes && o.notes.trim()) || (o.photos || []).length)) continue;
     const x = slot(o.unit, o.defectId, o.component, o.general), at = o.updatedAt || s.data.exportedAt;
     // two spreadsheets from the same inspector (see pickSheets): the entry changed last counts, with both sets of photos and notes

@@ -755,6 +755,7 @@ async function run() {
       await sleep(50);   // let the page show the step before the work starts
       const usable = sheets.filter(s => s.data);
       for (const s of sheets.filter(s => !s.data)) log(`  ${s.name} was made before app version 1.8.0, so it can’t be combined. Export again from that inspector’s app (version 1.8.0 or later).`, 'warn');
+      const away = usable.find(s => s.data.photoDir); if (away) log(`  This project’s photos are in another folder, “${away.data.photoDir}”, so the spreadsheet shows their names without links.`);
       if (usable.length) {
         const number = safeName(usable.sort((a, b) => b.at - a.at)[0].data.project.number);
         const combinedName = `${number} Combined Defects.xlsx`;

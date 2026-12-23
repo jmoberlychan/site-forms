@@ -5,7 +5,7 @@
    Never changes or replaces anything that's already in the folder, and nothing is uploaded anywhere. */
 'use strict';
 const $ = s => document.querySelector(s);
-const E = { dir: null, M: null, X: null, office: null, cols: [], plan: null, combinedAt: 0 };
+const E = { dir: null, away: '', photos: null, M: null, X: null, office: null, cols: [], plan: null, combinedAt: 0 };
 const say = (t, cls) => { const el = $('#msg'); el.textContent = t; el.className = cls || ''; };
 const plural = (n, w) => `${n.toLocaleString('en-US')} ${w}${n === 1 ? '' : 's'}`;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -20,12 +20,13 @@ async function openProject(dir) {
   const M = buildCombinedModel(sheets, res, Date.now(), office), X = modelIndex(M), f = await fileIfExists(dir, combined);
   // the counts are the ones on the COUNTS sheet of the combined spreadsheet: worked out by the same code
   const cols = matrixSheet(M, X, new Map()).mx.cols;
-  Object.assign(E, { dir, M, X, office, cols, combinedAt: f ? f.lastModified : 0 });
+  const apart = sheets.find(s => s.data.photoDir);
+  Object.assign(E, { dir, away: apart ? apart.data.photoDir : '', photos: null, M, X, office, cols, combinedAt: f ? f.lastModified : 0 });
   E.newestInput = Math.max(newest.at, ...[...office.rev.values()].map(r => r.t), ...[...office.move.values()].map(m => m.t));
 }
 
 /* ---------------- what goes where ---------------- */
-const isPicture = n => /\.(jpe?g|png|webp|gif|bmp)$/i.test(n);
+const isPicture = n => !/\.(mov|mp4|m4v|hei[cf])$/i.test(n);   // by what it isn't: photo names from a matrix often have no extension
 const photoRef = name => { const m = shortNo(name).match(/(\d{4}-\d{2}-\d{2}) (\S+) (\S+)$/); return m ? `${m[1]} ${m[2]} ${m[3]}` : shortNo(name); };
 function placeOf(unit) {
   const u = E.M.project.units.find(x => x.label === unit) || { label: unit, desc: '' };
@@ -47,7 +48,7 @@ function makePlan({ fill, target }) {
     if (!on) continue;
     const ph = byName.get(name), s = (proves.get(name) || [])[0];
     if (!ph || ph.dt) { skipped.push(`${name}: not in the project’s spreadsheets`); continue; }
-    if (!isPicture(name)) { skipped.push(`${name}: a video, which can’t go in the document`); continue; }
+    if (!isPicture(name)) { skipped.push(`${name}: a video or HEIC file, which can’t go in the document`); continue; }
     if (s) { s[on].push(ph); used.add(name); continue; }
     const ids = (ph.defectIds || []).map(id => splitCid(id).base);
     if (ids.some(id => office.pursue.has(id) && off(id))) { skipped.push(`${name}: its condition is marked not worth pursuing`); continue; }
@@ -57,7 +58,7 @@ function makePlan({ fill, target }) {
   const picked = used.size; let added = 0;
   if (fill) {
     // photos nobody picked, best first: confirmed ones, then scheduled units, then visit order
-    const pool = new Map(secs.map(s => [s, s.units.flatMap(({ u, x }) => x.photos.filter(p => isPicture(p.name)).map((p, i) => ({ p: byName.get(p.name) || p, rank: (p.confirmed ? 0 : 4) + (visitOf(u) ? 0 : 2) + (i ? 1 : 0) }))).sort((a, b) => a.rank - b.rank).map(x => x.p)]));
+    const pool = new Map(secs.map(s => [s, s.units.flatMap(({ u, x }) => x.photos.filter(p => isPicture(p.name)).map((p, i) => ({ p: byName.get(p.name) || p, rank: (p.confirmed ? 0 : 4) + (visitOf(u) ? 0 : 2) + (i ? 1 : 0) }))).filter(({ p }) => p.path || p.file).sort((a, b) => a.rank - b.rank).map(x => x.p)]));
     const nextOf = s => { const L = pool.get(s); while (L.length) { const p = L.shift(); if (!used.has(p.name)) return p; } return null; };
     for (const s of secs) if (!s.body.length) { const p = nextOf(s); if (p) { s.body.push(p); used.add(p.name); added++; } }
     for (let more = true; more && used.size < target;) { more = false; for (const s of secs) { if (used.size >= target) break; const p = nextOf(s); if (p) { s.album.push(p); used.add(p.name); added++; more = true; } } }
@@ -89,8 +90,20 @@ function openItems() {
 /* ---------------- photos ---------------- */
 // the file, wherever it is: by its recorded place, or by name if it has been moved since
 let WHERE = null;
+async function fileAt(dir, path) { const s = path.split('/'); let d = dir; for (const x of s.slice(0, -1)) d = await d.getDirectoryHandle(x); return (await d.getFileHandle(s[s.length - 1])).getFile(); }
+// a page produced for litigation (a PDF named by its Bates number) holds the photo as an ordinary JPEG: the largest one on the page
+async function pagePhoto(file) {
+  const b = new Uint8Array(await file.arrayBuffer()), txt = new TextDecoder('latin1').decode(b); let best = null;
+  for (const m of txt.matchAll(/\/DCTDecode/g)) {
+    const s = txt.indexOf('stream', m.index), e = s < 0 ? -1 : txt.indexOf('endstream', s); if (e < 0 || txt.slice(m.index, s).includes('endobj')) continue;
+    let i = s + 6; while (i < e && !(b[i] === 0xFF && b[i + 1] === 0xD8)) i++;
+    if (i < e && (!best || e - i > best[1] - best[0])) best = [i, e];
+  }
+  return best && new Blob([b.subarray(best[0], best[1])], { type: 'image/jpeg' });
+}
 async function photoFile(ph) {
-  try { const s = ph.path.split('/'); let d = E.dir; for (const x of s.slice(0, -1)) d = await d.getDirectoryHandle(x); return await (await d.getFileHandle(s[s.length - 1])).getFile(); } catch (_) {}
+  if (ph.away) { try { const f = ph.file && await fileAt(E.photos, ph.file); return f && /\.pdf$/i.test(ph.file) ? await pagePhoto(f) : f; } catch (_) { return null; } }
+  try { return await fileAt(E.dir, ph.path); } catch (_) {}
   if (!ph.path || !/^Photos\//.test(ph.path)) return null;   // not in the folder, or a project whose photos didn't come from the app
   if (!WHERE) { WHERE = new Map(); const walk = async d => { for await (const [n, h] of d.entries()) if (h.kind === 'directory') await walk(h); else WHERE.set(n, h); }; try { await walk(await E.dir.getDirectoryHandle('Photos')); } catch (_) {} }
   const h = WHERE.get(ph.name); return h ? h.getFile() : null;
@@ -115,7 +128,7 @@ async function makeWord(opts, tick) {
   const jobs = new Map(), wanted = [...P.secs.flatMap(s => s.body.map(ph => [ph, 1400])), ...P.album.map(a => [a.ph, 1600])];
   let next = 0, done = 0;
   await Promise.all(Array.from({ length: 4 }, async () => { while (next < wanted.length) { const [ph, px] = wanted[next++]; jobs.set(ph.name, await picture(ph, px).catch(() => null)); tick(++done, wanted.length); } }));
-  const place = (ph, w, h, s, o) => { const im = jobs.get(ph.name); if (im) D.image({ ...im, alt: `${cap(ph, s)}, ${placeOf(ph.unit).long}` }, w, h, o); else { missing.push(ph.name); D.p(todo(`[Photo not found in the project folder: ${ph.name}]`), 'Picture', { keep: true, newPage: o && o.newPage }); } };
+  const place = (ph, w, h, s, o) => { const im = jobs.get(ph.name); if (im) D.image({ ...im, alt: `${cap(ph, s)}, ${placeOf(ph.unit).long}` }, w, h, o); else { missing.push(ph.name); D.p(todo(`[Photo not found in the ${E.away ? 'photo' : 'project'} folder: ${ph.name}]`), 'Picture', { keep: true, newPage: o && o.newPage }); } };
 
   D.p('Visual Inspection Observations', 'Title').p(`${p.number}${p.name ? '  ' + p.name : ''}`, 'Subtitle');
   D.p(todo('[Introduction: background, scope and dates of the inspections.]'));
@@ -198,6 +211,8 @@ function show() {
   $('#project').innerHTML = `<b>${esc(p.number)} ${esc(p.name || '')}</b>: ${plural(P.secs.length, 'defect condition')} for the report. ${plural(P.body, 'photo')} in the body and ${plural(P.album.length, 'photo')} in the album, <b>${(P.body + P.album.length).toLocaleString('en-US')} in all</b>${P.added ? ` (${P.picked} picked in the photo viewer, ${P.added} suggested)` : ''}.`;
   $('#plan').innerHTML = `<table><thead><tr><th>Condition</th><th>Defective / observed</th><th>Body</th><th>Album</th><th>Photo confirmed</th><th>Not checked</th><th>No photo</th></tr></thead><tbody>${P.secs.map(s => `<tr><td><span>${esc(s.d.component)}</span> ${esc(s.d.code || '')} ${esc(s.d.label)}</td><td>${s.bad} / ${s.seen} (${pct(s.bad, s.seen)})</td><td${s.body.length ? '' : ' class="bad"'}>${s.body.length}</td><td>${s.album.length}</td><td>${s.yes}</td><td>${s.bad - s.noPh - s.yes}</td><td${s.noPh ? ' class="bad"' : ''}>${s.noPh}</td></tr>`).join('')}</tbody></table>`;
   $('#open').innerHTML = open.length ? open.map(o => `<details${o.rows.length ? '' : ' class="plain"'}><summary>${esc(o.title)}</summary>${o.why ? `<p>${esc(o.why)}</p>` : ''}${o.rows.length ? `<ul>${o.rows.slice(0, 300).map(r => `<li>${esc(r)}</li>`).join('')}${o.rows.length > 300 ? `<li>…and ${(o.rows.length - 300).toLocaleString('en-US')} more, in the combined spreadsheet</li>` : ''}</ul>` : ''}</details>`).join('') : '<p class="ok">Nothing open: every count has a checked photo and there are no conflicts.</p>';
+  $('#photoRow').classList.toggle('hidden', !E.away);
+  if (E.away) { $('#photoWas').textContent = E.away; $('#photoName').textContent = E.photos ? E.photos.name : 'Not chosen'; $('#photoName').classList.toggle('empty', !E.photos); }
   $('#ready').classList.remove('hidden');
 }
 let busy = false;
@@ -209,8 +224,20 @@ async function task(fn) {
 const load = dir => task(async () => { WHERE = null; await openProject(dir); $('#name').textContent = dir.name; $('#name').classList.remove('empty'); $('#fill').checked = ![...E.office.pick.values()].some(Boolean); show(); say(''); });
 if (!window.showDirectoryPicker) { $('#unsupported').classList.remove('hidden'); document.querySelectorAll('button').forEach(b => b.disabled = true); }
 $('#pick').onclick = async () => { let d; try { d = await showDirectoryPicker({ id: 'sd-report', mode: 'readwrite' }); } catch (_) { return; } load(d); };
+$('#pickPhotos').onclick = async () => {
+  let d; try { d = await showDirectoryPicker({ id: 'photo-source', mode: 'read' }); } catch (_) { return; }
+  task(() => usePhotos(d));
+};
+// the wrong folder is easy to pick, so a few of the project's photos must be in it
+async function usePhotos(dir) {
+  const some = E.M.photos.filter(ph => ph.away && ph.file), tries = some.filter((_, i) => i % Math.ceil(some.length / 20) === 0); let found = 0;
+  for (const ph of tries) if (await fileAt(dir, ph.file).catch(() => null)) found++;
+  if (some.length && !found) throw new Error(`This project’s photos aren’t in “${dir.name}”. Choose the folder it was set up with, “${E.away}”.`);
+  E.photos = dir; show(); say('');
+}
 for (const id of ['fill', 'target', 'random', 'appendix']) $('#' + id).onchange = () => { if (E.M) show(); };
 $('#word').onclick = () => task(async () => {
+  if (E.away && !E.photos) throw new Error(`Choose the photo folder first, “${E.away}”, in step 1.`);
   const stem = safeName(E.M.project.number), r = await makeWord(options(), (a, b) => say(`Preparing photos: ${a} of ${b}`));
   say('Saving…'); const name = await saveNew(`${stem} Report Draft ${today()}`, 'docx', r.blob);
   say(`Saved “${name}” in the project folder.${r.missing.length ? ` ${plural(r.missing.length, 'photo')} couldn’t be read and ${r.missing.length === 1 ? 'is' : 'are'} marked in yellow.` : ''}`, r.missing.length ? 'warn' : 'ok');
